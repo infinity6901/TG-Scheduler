@@ -60,8 +60,38 @@ class AlarmScheduler(private val context: Context) {
             store.updateState(acc.id) {
                 it.copy(plannedDay = planned.runDay, plannedEpochMs = planned.epochMs, retryCount = 0)
             }
-            setAlarm(acc, planned.runDay, planned.epochMs)
+            setAlarm(acc.id, planned.runDay, planned.epochMs, DailyAlarmReceiver.ACTION_SEND_DAILY, DailyAlarmReceiver.EXTRA_ACCOUNT_ID)
             store.appendLog(acc.name, "Scheduled for ${pretty(planned.epochMs)}")
+        }
+
+        for (bot in cfg.bots) {
+            if (cfg.paused || !bot.enabled || bot.token.isBlank() || bot.chatIds.isEmpty()) {
+                cancelBot(bot.id)
+                if (cfg.paused) {
+                    store.updateState(bot.id) { it.copy(plannedDay = null, plannedEpochMs = null) }
+                }
+                continue
+            }
+            val startStr = bot.windowStart
+            val endStr = bot.windowEnd
+            if (!ScheduleCalculator.isValidTime(startStr) || !ScheduleCalculator.isValidTime(endStr)) {
+                store.appendLog(bot.name, "Invalid timeframe ($startStr–$endStr).", "ERROR")
+                continue
+            }
+
+            val prev = states[bot.id]
+            val planned = ScheduleCalculator.resolveNextRun(
+                now = now,
+                windowStart = startStr,
+                windowEnd = endStr,
+                lastSentDay = prev?.lastSentDay,
+                savedPlannedEpochMs = if (forceRepick) null else prev?.plannedEpochMs
+            )
+            store.updateState(bot.id) {
+                it.copy(plannedDay = planned.runDay, plannedEpochMs = planned.epochMs, retryCount = 0)
+            }
+            setAlarm(bot.id, planned.runDay, planned.epochMs, DailyAlarmReceiver.ACTION_SEND_DAILY_BOT, DailyAlarmReceiver.EXTRA_BOT_ID)
+            store.appendLog(bot.name, "Scheduled for ${pretty(planned.epochMs)}")
         }
     }
 
@@ -88,7 +118,7 @@ class AlarmScheduler(private val context: Context) {
         store.updateState(accountId) {
             it.copy(plannedDay = planned.runDay, plannedEpochMs = planned.epochMs)
         }
-        setAlarm(acc, planned.runDay, planned.epochMs)
+        setAlarm(acc.id, planned.runDay, planned.epochMs, DailyAlarmReceiver.ACTION_SEND_DAILY, DailyAlarmReceiver.EXTRA_ACCOUNT_ID)
         store.appendLog(acc.name, "Next run scheduled for ${pretty(planned.epochMs)}")
     }
 
@@ -101,7 +131,50 @@ class AlarmScheduler(private val context: Context) {
             return
         }
         store.updateState(accountId) { it.copy(plannedDay = runDay, plannedEpochMs = atMillis) }
-        setAlarm(acc, runDay, atMillis)
+        setAlarm(acc.id, runDay, atMillis, DailyAlarmReceiver.ACTION_SEND_DAILY, DailyAlarmReceiver.EXTRA_ACCOUNT_ID)
+    }
+
+    /** Schedules a Telegram Bot API bot run (backend host scheduling). */
+    fun scheduleBot(botId: String, runDay: String, triggerAtMillis: Long) {
+        setAlarm(botId, runDay, triggerAtMillis, DailyAlarmReceiver.ACTION_SEND_DAILY_BOT, DailyAlarmReceiver.EXTRA_BOT_ID)
+    }
+
+    fun cancelBot(botId: String) {
+        val pi = buildPendingIntent(botId, "", DailyAlarmReceiver.ACTION_SEND_DAILY_BOT, DailyAlarmReceiver.EXTRA_BOT_ID)
+        alarmManager.cancel(pi)
+        pi.cancel()
+    }
+
+    fun scheduleNextBot(botId: String) {
+        val cfg = store.loadConfig()
+        val bot = cfg.bots.firstOrNull { it.id == botId } ?: return
+        if (cfg.paused || !bot.enabled || bot.token.isBlank() || bot.chatIds.isEmpty()) {
+            cancelBot(botId)
+            return
+        }
+        val startStr = bot.windowStart
+        val endStr = bot.windowEnd
+        if (!ScheduleCalculator.isValidTime(startStr) || !ScheduleCalculator.isValidTime(endStr)) {
+            store.appendLog(bot.name, "Invalid timeframe ($startStr–$endStr).", "ERROR")
+            return
+        }
+        val prev = store.loadStates()[botId]
+        val now = ZonedDateTime.now(ZoneId.systemDefault())
+        val planned = ScheduleCalculator.resolveNextRun(
+            now = now,
+            windowStart = startStr,
+            windowEnd = endStr,
+            lastSentDay = prev?.lastSentDay,
+            savedPlannedEpochMs = prev?.plannedEpochMs
+        )
+        store.updateState(botId) { it.copy(plannedDay = planned.runDay, plannedEpochMs = planned.epochMs, retryCount = 0) }
+        setAlarm(botId, planned.runDay, planned.epochMs, DailyAlarmReceiver.ACTION_SEND_DAILY_BOT, DailyAlarmReceiver.EXTRA_BOT_ID)
+        store.appendLog(bot.name, "Next run scheduled for ${pretty(planned.epochMs)}")
+    }
+
+    fun scheduleRetryBot(botId: String, runDay: String, atMillis: Long) {
+        store.updateState(botId) { it.copy(plannedDay = runDay, plannedEpochMs = atMillis) }
+        setAlarm(botId, runDay, atMillis, DailyAlarmReceiver.ACTION_SEND_DAILY_BOT, DailyAlarmReceiver.EXTRA_BOT_ID)
     }
 
     fun cancelForAccount(accountId: String) {
@@ -113,8 +186,8 @@ class AlarmScheduler(private val context: Context) {
     private fun pretty(epochMs: Long): String =
         Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(fmt)
 
-    private fun setAlarm(acc: AccountConfig, runDay: String, triggerAtMillis: Long) {
-        val pi = buildPendingIntent(acc.id, runDay)
+    private fun setAlarm(key: String, runDay: String, triggerAtMillis: Long, action: String, extraKey: String) {
+        val pi = buildPendingIntent(key, runDay, action, extraKey)
         if (canScheduleExactAlarms()) {
             alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
         } else {
@@ -131,13 +204,13 @@ class AlarmScheduler(private val context: Context) {
         }
     }
 
-    private fun buildPendingIntent(accountId: String, runDay: String): PendingIntent {
+    private fun buildPendingIntent(key: String, runDay: String, action: String, extraKey: String): PendingIntent {
         val intent = Intent(appContext, DailyAlarmReceiver::class.java).apply {
-            action = DailyAlarmReceiver.ACTION_SEND_DAILY
-            putExtra(DailyAlarmReceiver.EXTRA_ACCOUNT_ID, accountId)
+            this.action = action
+            putExtra(extraKey, key)
             putExtra(DailyAlarmReceiver.EXTRA_RUN_DAY, runDay)
         }
-        val reqCode = accountId.hashCode() and 0x7FFFFFFF
+        val reqCode = key.hashCode() and 0x7FFFFFFF
         return PendingIntent.getBroadcast(
             appContext,
             reqCode,
@@ -145,6 +218,9 @@ class AlarmScheduler(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
+
+    private fun buildPendingIntent(accountId: String, runDay: String): PendingIntent =
+        buildPendingIntent(accountId, runDay, DailyAlarmReceiver.ACTION_SEND_DAILY, DailyAlarmReceiver.EXTRA_ACCOUNT_ID)
 
     private companion object {
         const val SHOW_REQUEST_CODE = 0x5148

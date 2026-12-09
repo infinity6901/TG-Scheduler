@@ -33,12 +33,14 @@ Each bot instance is a fully self-contained scheduled Telegram bot configured th
 | Env var | Meaning | Default (env unset) |
 |---|---|---|
 | `DAILY_BOT_PAUSED` | Master pause switch for this bot | `false` |
+| `DAILY_BOT_ENABLED` | Master enable switch for this bot | `true` |
+| `DAILY_BOT_TOKEN` | Telegram Bot API token (backend host bots are token-based) | `` |
 | `DAILY_BOT_API_ID` | Telegram API ID | `0` |
 | `DAILY_BOT_API_HASH` | Telegram API hash | `` |
 | `DAILY_BOT_WINDOW_START` | Daily send window start (`HH:MM`, `24:00`) | `09:00` |
 | `DAILY_BOT_WINDOW_END` | Daily send window end (`HH:MM`, `24:00`) | `21:00` |
 | `DAILY_BOT_MESSAGE` | Message template (`{date}`, `{day}`) | `` |
-| `DAILY_BOT_GROUPS` | Comma-separated group chat IDs | `` |
+| `DAILY_BOT_GROUPS` | Comma-separated chat IDs / group IDs to send to | `` |
 | `DAILY_BOT_SHUFFLE_GROUPS` | Randomize group send order | `false` |
 | `DAILY_BOT_MIN_DELAY_BETWEEN_GROUPS_SEC` | Min delay between group sends | `3` |
 | `DAILY_BOT_MAX_DELAY_BETWEEN_GROUPS_SEC` | Max delay between group sends | `8` |
@@ -48,11 +50,9 @@ A fresh install (no saved `messenger_config.json`) runs the bot defined by the c
 To run several bots: build the app once per bot with its own environment, e.g.
 
 ```bash
-DAILY_BOT_PAUSED=false \
-DAILY_BOT_API_ID=123456 \
-DAILY_BOT_API_HASH="your-api-hash" \
-DAILY_BOT_MESSAGE="Daily motivation {date}" \
+DAILY_BOT_TOKEN="123456:ABC-your-bot-token" \
 DAILY_BOT_GROUPS="111222333,444555666" \
+DAILY_BOT_MESSAGE="Daily motivation {date}" \
 DAILY_BOT_WINDOW_START="08:00" \
 DAILY_BOT_WINDOW_END="20:00" \
 ./gradlew :app:assembleDebug

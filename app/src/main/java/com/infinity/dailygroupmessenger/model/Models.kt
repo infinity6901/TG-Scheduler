@@ -16,7 +16,8 @@ data class AppConfig(
     val shuffleGroups: Boolean = false,
     val minDelayBetweenGroupsSec: Int = 3,
     val maxDelayBetweenGroupsSec: Int = 8,
-    val accounts: List<AccountConfig> = emptyList()
+    val accounts: List<AccountConfig> = emptyList(),
+    val bots: List<BotConfig> = emptyList()
 ) {
     companion object {
         /**
@@ -36,10 +37,39 @@ data class AppConfig(
             groups = BuildConfig.DAILY_BOT_GROUPS.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toList(),
             shuffleGroups = BuildConfig.DAILY_BOT_SHUFFLE_GROUPS,
             minDelayBetweenGroupsSec = BuildConfig.DAILY_BOT_MIN_DELAY_BETWEEN_GROUPS_SEC,
-            maxDelayBetweenGroupsSec = BuildConfig.DAILY_BOT_MAX_DELAY_BETWEEN_GROUPS_SEC
+            maxDelayBetweenGroupsSec = BuildConfig.DAILY_BOT_MAX_DELAY_BETWEEN_GROUPS_SEC,
+            bots = listOf(
+                BotConfig(
+                    name = "Daily Bot",
+                    token = BuildConfig.DAILY_BOT_TOKEN,
+                    chatIds = BuildConfig.DAILY_BOT_GROUPS.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toList(),
+                    message = BuildConfig.DAILY_BOT_MESSAGE,
+                    windowStart = BuildConfig.DAILY_BOT_WINDOW_START,
+                    windowEnd = BuildConfig.DAILY_BOT_WINDOW_END,
+                    shuffleChats = BuildConfig.DAILY_BOT_SHUFFLE_GROUPS,
+                    minDelayBetweenChatsSec = BuildConfig.DAILY_BOT_MIN_DELAY_BETWEEN_GROUPS_SEC,
+                    maxDelayBetweenChatsSec = BuildConfig.DAILY_BOT_MAX_DELAY_BETWEEN_GROUPS_SEC,
+                    enabled = BuildConfig.DAILY_BOT_ENABLED
+                )
+            )
         )
     }
 }
+
+@Serializable
+data class BotConfig(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val token: String = "",
+    val chatIds: List<String> = emptyList(),
+    val message: String = "",
+    val windowStart: String = "09:00",
+    val windowEnd: String = "21:00",
+    val shuffleChats: Boolean = false,
+    val minDelayBetweenChatsSec: Int = 3,
+    val maxDelayBetweenChatsSec: Int = 8,
+    val enabled: Boolean = true
+)
 
 @Serializable
 data class AccountConfig(

@@ -7,8 +7,8 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import androidx.core.app.ContextCompat
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.infinity.dailygroupmessenger.bot.data.BotStore
 import com.infinity.dailygroupmessenger.bot.service.BotHostService
 import com.infinity.dailygroupmessenger.scheduler.AlarmScheduler

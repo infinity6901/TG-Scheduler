@@ -46,6 +46,10 @@ android {
                 // Include x86_64 so Stage 2 Android emulator checks install cleanly
                 abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
             }
+            // Sign debug builds with the same release keystore as release builds when available
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         release {
             isMinifyEnabled = true

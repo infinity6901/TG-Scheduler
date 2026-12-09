@@ -145,7 +145,28 @@ jobs:
       - name: Make scripts executable
         run: chmod +x gradlew .github/scripts/*.sh
 
+      - name: Check signing secrets
+        id: signing
+        env:
+          SIGN_KEY: ${{ secrets.SIGNING_KEY || secrets.SIGN_KEY }}
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+        run: |
+          if [ -n "$SIGN_KEY" ] && [ -n "$ALIAS" ] && [ -n "$KEY_PASSWORD" ] && [ -n "$KEY_STORE_PASSWORD" ]; then
+            printf '%s' "$SIGN_KEY" | tr -d '[:space:]' | base64 -d > "${{ runner.temp }}/release.keystore"
+            test -s "${{ runner.temp }}/release.keystore"
+            echo "RELEASE_STORE_FILE=${{ runner.temp }}/release.keystore" >> "$GITHUB_ENV"
+          fi
+
       - name: "1.1 Dependency resolution + compile + resources + manifest"
+        env:
+          VN: ${{ needs.plan.outputs.version_name }}
+          STRICT_LINT: ${{ needs.plan.outputs.strict_lint }}
+          RELEASE_STORE_FILE: ${{ env.RELEASE_STORE_FILE }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           mkdir -p ci-logs ci-status compiler-warnings manifests
           run_check() {
@@ -196,6 +217,11 @@ jobs:
 
       - name: Collect + verify debug APK
         id: collect
+        env:
+          RELEASE_STORE_FILE: ${{ env.RELEASE_STORE_FILE }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           mkdir -p out ci-status ci-logs
           APK=$(find app/build/outputs/apk/debug -name "*.apk" | head -n1)

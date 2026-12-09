@@ -100,11 +100,11 @@ class BotManagerLifecycleTest {
 
         BotManager.stopAll()
         assertEquals(0, BotManager.runningCount.value)
-        bots.forEach { id ->
-            assertFalse(BotManager.isRunning(id))
-            assertNull(BotManager.stateFor(id))
-            waitFor { fakeOf(id).stopCount == 1 }
-            assertEquals(1, fakeOf(id).stopCount)
+        bots.forEach { bot ->
+            assertFalse(BotManager.isRunning(bot.id))
+            assertNull(BotManager.stateFor(bot.id))
+            waitFor { fakeOf(bot.id).stopCount == 1 }
+            assertEquals(1, fakeOf(bot.id).stopCount)
         }
     }
 

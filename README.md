@@ -25,3 +25,46 @@ Add these repository secrets in GitHub (**Settings -> Secrets and variables -> A
 Without these secrets the release APK is signed with the debug key and is named `...-DEBUGKEY-...`; it cannot be updated over a properly signed release (and vice versa), so never distribute it. `versionCode` follows `GITHUB_RUN_NUMBER`.
 
 The workflow (Gradle wrapper is validated and used) runs Gate 1 (compile, manifest validation, unit tests, lint, debug APK verify), the signed R8 release APK build, Stage 2 Android 14 emulator checks (install, cold launch, background/rotate/lock cycles, process restart, **TDLib native smoke check**, app crash/ANR scan, screenshot + logcat), QA report generation, and optional GitHub Release publishing (`workflow_dispatch` -> `publish_release=true`, release APK only).
+
+## Multiple Bots (fully configurable, separate env per bot)
+
+Each bot instance is a fully self-contained scheduled Telegram bot configured through its own environment (the Android equivalent of a per-bot `.env` file). The app reads its defaults from the `DAILY_BOT_*` Gradle build environment, so **one APK build per bot = one fully configured bot**:
+
+| Env var | Meaning | Default (env unset) |
+|---|---|---|
+| `DAILY_BOT_PAUSED` | Master pause switch for this bot | `false` |
+| `DAILY_BOT_API_ID` | Telegram API ID | `0` |
+| `DAILY_BOT_API_HASH` | Telegram API hash | `` |
+| `DAILY_BOT_WINDOW_START` | Daily send window start (`HH:MM`, `24:00`) | `09:00` |
+| `DAILY_BOT_WINDOW_END` | Daily send window end (`HH:MM`, `24:00`) | `21:00` |
+| `DAILY_BOT_MESSAGE` | Message template (`{date}`, `{day}`) | `` |
+| `DAILY_BOT_GROUPS` | Comma-separated group chat IDs | `` |
+| `DAILY_BOT_SHUFFLE_GROUPS` | Randomize group send order | `false` |
+| `DAILY_BOT_MIN_DELAY_BETWEEN_GROUPS_SEC` | Min delay between group sends | `3` |
+| `DAILY_BOT_MAX_DELAY_BETWEEN_GROUPS_SEC` | Max delay between group sends | `8` |
+
+A fresh install (no saved `messenger_config.json`) runs the bot defined by the current build's environment; saved per-device configs keep working unchanged.
+
+To run several bots: build the app once per bot with its own environment, e.g.
+
+```bash
+DAILY_BOT_PAUSED=false \
+DAILY_BOT_API_ID=123456 \
+DAILY_BOT_API_HASH="your-api-hash" \
+DAILY_BOT_MESSAGE="Daily motivation {date}" \
+DAILY_BOT_GROUPS="111222333,444555666" \
+DAILY_BOT_WINDOW_START="08:00" \
+DAILY_BOT_WINDOW_END="20:00" \
+./gradlew :app:assembleDebug
+```
+
+or via CI:
+
+```yaml
+env:
+  DAILY_BOT_MESSAGE: "Daily motivation {date}"
+  DAILY_BOT_GROUPS: "111222333"
+```
+
+Multiple bots can also run side-by-side on one device through the built-in multi-account flow (each account = one independent bot with its own credentials, session, message, groups and schedule via per-account overrides).
+

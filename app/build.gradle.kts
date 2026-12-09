@@ -24,6 +24,21 @@ android {
         // CI: GITHUB_RUN_NUMBER keeps versionCode increasing so signed releases can update each other
         versionCode = (System.getenv("VERSION_CODE") ?: System.getenv("GITHUB_RUN_NUMBER"))?.toIntOrNull() ?: 1
         versionName = "1.0.0"
+
+        // Env-driven per-bot defaults: each bot instance = its own build/run environment.
+        //   DAILY_BOT_PAUSED, DAILY_BOT_SHUFFLE_GROUPS, DAILY_BOT_API_ID, DAILY_BOT_MIN_DELAY_BETWEEN_GROUPS_SEC,
+        //   DAILY_BOT_MAX_DELAY_BETWEEN_GROUPS_SEC, DAILY_BOT_API_HASH, DAILY_BOT_WINDOW_START, DAILY_BOT_WINDOW_END,
+        //   DAILY_BOT_MESSAGE, DAILY_BOT_GROUPS
+        buildConfigField("boolean", "DAILY_BOT_PAUSED", (System.getenv("DAILY_BOT_PAUSED")?.toBooleanStrictOrNull() ?: false).toString())
+        buildConfigField("boolean", "DAILY_BOT_SHUFFLE_GROUPS", (System.getenv("DAILY_BOT_SHUFFLE_GROUPS")?.toBooleanStrictOrNull() ?: false).toString())
+        buildConfigField("int", "DAILY_BOT_API_ID", (System.getenv("DAILY_BOT_API_ID")?.toIntOrNull() ?: 0).toString())
+        buildConfigField("int", "DAILY_BOT_MIN_DELAY_BETWEEN_GROUPS_SEC", (System.getenv("DAILY_BOT_MIN_DELAY_BETWEEN_GROUPS_SEC")?.toIntOrNull() ?: 3).toString())
+        buildConfigField("int", "DAILY_BOT_MAX_DELAY_BETWEEN_GROUPS_SEC", (System.getenv("DAILY_BOT_MAX_DELAY_BETWEEN_GROUPS_SEC")?.toIntOrNull() ?: 8).toString())
+        buildConfigField("String", "DAILY_BOT_API_HASH", "\"" + (System.getenv("DAILY_BOT_API_HASH") ?: "") + "\"")
+        buildConfigField("String", "DAILY_BOT_WINDOW_START", "\"" + (System.getenv("DAILY_BOT_WINDOW_START") ?: "09:00") + "\"")
+        buildConfigField("String", "DAILY_BOT_WINDOW_END", "\"" + (System.getenv("DAILY_BOT_WINDOW_END") ?: "21:00") + "\"")
+        buildConfigField("String", "DAILY_BOT_MESSAGE", "\"" + (System.getenv("DAILY_BOT_MESSAGE") ?: "") + "\"")
+        buildConfigField("String", "DAILY_BOT_GROUPS", "\"" + (System.getenv("DAILY_BOT_GROUPS") ?: "") + "\"")
     }
 
     signingConfigs {
@@ -80,6 +95,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     lint {

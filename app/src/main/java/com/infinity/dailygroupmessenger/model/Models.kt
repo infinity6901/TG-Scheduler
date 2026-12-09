@@ -1,5 +1,6 @@
 package com.infinity.dailygroupmessenger.model
 
+import com.infinity.dailygroupmessenger.BuildConfig
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -16,7 +17,29 @@ data class AppConfig(
     val minDelayBetweenGroupsSec: Int = 3,
     val maxDelayBetweenGroupsSec: Int = 8,
     val accounts: List<AccountConfig> = emptyList()
-)
+) {
+    companion object {
+        /**
+         * Bot-instance defaults, sourced from the build environment via the `DAILY_BOT_*` Gradle env vars
+         * (e.g. a dedicated `.env` per bot: DAILY_BOT_MESSAGE, DAILY_BOT_GROUPS, DAILY_BOT_WINDOW_START/END,
+         * DAILY_BOT_API_ID, DAILY_BOT_API_HASH, DAILY_BOT_PAUSED, DAILY_BOT_SHUFFLE_GROUPS,
+         * DAILY_BOT_MIN/MAX_DELAY_BETWEEN_GROUPS_SEC). A fresh install with no saved config runs the bot
+         * defined by the current build's environment, so one APK build per bot = one fully configured bot.
+         */
+        fun fromBotEnv(): AppConfig = AppConfig(
+            paused = BuildConfig.DAILY_BOT_PAUSED,
+            defaultApiId = BuildConfig.DAILY_BOT_API_ID,
+            defaultApiHash = BuildConfig.DAILY_BOT_API_HASH,
+            windowStart = BuildConfig.DAILY_BOT_WINDOW_START,
+            windowEnd = BuildConfig.DAILY_BOT_WINDOW_END,
+            message = BuildConfig.DAILY_BOT_MESSAGE,
+            groups = BuildConfig.DAILY_BOT_GROUPS.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toList(),
+            shuffleGroups = BuildConfig.DAILY_BOT_SHUFFLE_GROUPS,
+            minDelayBetweenGroupsSec = BuildConfig.DAILY_BOT_MIN_DELAY_BETWEEN_GROUPS_SEC,
+            maxDelayBetweenGroupsSec = BuildConfig.DAILY_BOT_MAX_DELAY_BETWEEN_GROUPS_SEC
+        )
+    }
+}
 
 @Serializable
 data class AccountConfig(

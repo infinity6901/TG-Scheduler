@@ -34,7 +34,7 @@ class ConfigStore(context: Context) {
     fun loadConfig(): AppConfig = synchronized(LOCK) { loadConfigLocked() }
 
     private fun loadConfigLocked(): AppConfig {
-        if (!configFile.exists()) return AppConfig()
+        if (!configFile.exists()) return AppConfig.fromBotEnv()
         return try {
             json.decodeFromString<AppConfig>(configFile.readText())
         } catch (e: Exception) {

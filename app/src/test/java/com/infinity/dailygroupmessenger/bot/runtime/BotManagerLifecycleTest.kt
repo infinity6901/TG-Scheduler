@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.delay
 import java.io.File
+import java.nio.file.Files
 
 /**
  * Verifies [BotManager]'s orchestration (start / stop / stopAll / termination handling) against
@@ -25,7 +26,7 @@ import java.io.File
  */
 class BotManagerLifecycleTest {
 
-    private val root = File(File.createTempDir(), "tg-bot-test").apply { mkdirs() }
+    private val root: File = Files.createTempDirectory("tg-bot-test").toFile()
     private val defaultFactory = BotManager.runnerFactory
     private val fakes = mutableMapOf<String, FakeRunner>()
 
@@ -34,7 +35,11 @@ class BotManagerLifecycleTest {
         fakes.clear()
         BotManager.runnerFactory = defaultFactory
         BotManager.stopAll()
-        repeat(40) { if (BotManager.runningCount.value == 0) break; delay(50) }
+        var i = 0
+        while (i < 40 && BotManager.runningCount.value > 0) {
+            delay(50)
+            i++
+        }
     }
 
     private fun workDir(id: String): File = File(root, id).apply { mkdirs() }
@@ -170,7 +175,7 @@ class BotManagerLifecycleTest {
     }
 
     private class FakeRunner(
-        val botId: String,
+        override val botId: String,
         var failStart: Boolean = false,
         var selfTerminate: Boolean = false
     ) : BotRunner {
@@ -194,7 +199,7 @@ class BotManagerLifecycleTest {
             if (selfTerminate) onTerminated?.invoke()
         }
 
-        override suspend fun stop(timeoutMs: Long = 5000) {
+        override suspend fun stop(timeoutMs: Long) {
             stopCount++
             _status.value = _status.value.copy(status = BotStatus.STOPPED)
         }

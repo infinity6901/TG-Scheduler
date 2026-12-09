@@ -42,9 +42,9 @@ class PostQueue(private val file: File) {
         if (n == 0) return emptyList()
         val indices = posts.indices.toMutableList()
         if (shuffle) indices.shuffle()
-        val chosenIndices = indices.take(n).sortedDescending()
+        val chosenIndices = indices.take(n)
         val chosen = chosenIndices.map { posts[it] }
-        chosenIndices.forEach { posts.removeAt(it) }
+        chosenIndices.sortedDescending().forEach { posts.removeAt(it) }
         persist()
         return chosen
     }

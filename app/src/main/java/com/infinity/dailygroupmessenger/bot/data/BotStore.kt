@@ -58,6 +58,46 @@ class BotStore(context: Context) {
 
     fun extraDir(botId: String): File = File(workspaceDir(botId), "extra").apply { mkdirs() }
 
+    fun scriptFile(botId: String): File = File(workspaceDir(botId), "script.py")
+
+    fun envFile(botId: String): File = File(workspaceDir(botId), "bot.env")
+
+    /** Materializes the bot's env vars to `bot.env` for Python scripts that read it from disk. */
+    fun writeEnvFile(botId: String, env: Map<String, String>) {
+        val body = env.entries
+            .filter { it.key.isNotBlank() }
+            .joinToString("\n") { (key, value) -> "$key=${quoteEnv(value)}" }
+        runCatching { envFile(botId).writeText(body + "\n") }
+    }
+
+    private fun quoteEnv(value: String): String {
+        val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+        return if (value.any { it.isWhitespace() || it == '"' || it == '#' }) "\"$escaped\"" else escaped
+    }
+
+    /** Parses a `.env` file body into key/value pairs, ignoring blanks and `#` comments. */
+    fun parseEnv(text: String): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        text.lineSequence().forEach { raw ->
+            val line = raw.trim()
+            if (line.isEmpty() || line.startsWith("#")) return@forEach
+            val withoutExport = line.removePrefix("export ").trim()
+            val idx = withoutExport.indexOf('=')
+            if (idx <= 0) return@forEach
+            val key = withoutExport.substring(0, idx).trim()
+            var value = withoutExport.substring(idx + 1).trim()
+            if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+                value = value.substring(1, value.length - 1)
+                    .replace("\\\"", "\"")
+                    .replace("\\\\", "\\")
+            } else if (value.length >= 2 && value.startsWith('\'') && value.endsWith('\'')) {
+                value = value.substring(1, value.length - 1)
+            }
+            if (key.isNotEmpty()) out[key] = value
+        }
+        return out
+    }
+
     /** Exported config with bot tokens and secret-looking env vars masked. */
     fun exportJson(redactSecrets: Boolean = true): String {
         val bots = if (redactSecrets) loadBots().map(::redact) else loadBots()

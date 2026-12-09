@@ -7,7 +7,7 @@ package com.infinity.dailygroupmessenger.bot.runtime
  */
 object TokenScrubber {
 
-    private val TOKEN_REGEX = Regex("""\b\d{8,12}:[A-Za-z0-9_-]{30,50}\b""")
+    private val TOKEN_REGEX = Regex("""\d{8,12}:[A-Za-z0-9_-]{30,50}""")
     const val PLACEHOLDER = "<REDACTED_TOKEN>"
 
     fun scrub(text: String): String = TOKEN_REGEX.replace(text, PLACEHOLDER)

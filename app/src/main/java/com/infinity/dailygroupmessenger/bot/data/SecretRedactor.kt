@@ -11,7 +11,7 @@ object SecretRedactor {
 
     private val SECRET_KEY_REGEX =
         Regex("(?i).*(TOKEN|KEY|SECRET|HASH|PASSWORD|COOKIE|API_ID|AUTH).*")
-    private val TOKEN_REGEX = Regex("""\b\d{8,12}:[A-Za-z0-9_-]{30,50}\b""")
+    private val TOKEN_REGEX = Regex("""\d{8,12}:[A-Za-z0-9_-]{30,50}""")
 
     fun isSecretKey(key: String): Boolean = SECRET_KEY_REGEX.matches(key)
 

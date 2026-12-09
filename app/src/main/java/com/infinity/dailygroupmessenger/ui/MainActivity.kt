@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -98,6 +99,7 @@ import java.time.format.DateTimeFormatter
 class MainActivity : ComponentActivity() {
 
     private val vm: MainViewModel by viewModels()
+    private val botsVm: BotsViewModel by viewModels()
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -111,7 +113,7 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             DailyMessengerTheme {
-                AppScreen(vm)
+                AppScreen(vm, botsVm)
             }
         }
     }
@@ -119,6 +121,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.refresh()
+        botsVm.refresh()
     }
 }
 
@@ -137,15 +140,17 @@ private fun DailyMessengerTheme(content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AppScreen(vm: MainViewModel) {
+private fun AppScreen(vm: MainViewModel, botsVm: BotsViewModel) {
     val ctx = LocalContext.current
     val config by vm.config.collectAsState()
     val states by vm.states.collectAsState()
     val logs by vm.logs.collectAsState()
     val loginDialog by vm.loginDialog.collectAsState()
+    val batteryOk by vm.batteryUnrestricted.collectAsState()
 
-    var tab by rememberSaveable { mutableStateOf(0) }
+    var tab by rememberSaveable { mutableStateOf(2) }
     var showAddAccount by rememberSaveable { mutableStateOf(false) }
+    var addBotRequested by rememberSaveable { mutableStateOf(false) }
     var editingAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var deletingAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
@@ -171,9 +176,12 @@ private fun AppScreen(vm: MainViewModel) {
             )
         },
         floatingActionButton = {
-            if (tab == 1) {
-                FloatingActionButton(onClick = { showAddAccount = true }) {
+            when (tab) {
+                0 -> FloatingActionButton(onClick = { showAddAccount = true }) {
                     Icon(Icons.Default.Add, contentDescription = "Add Account")
+                }
+                1 -> FloatingActionButton(onClick = { addBotRequested = true }) {
+                    Icon(Icons.Default.Add, contentDescription = "Add Bot")
                 }
             }
         },
@@ -182,18 +190,24 @@ private fun AppScreen(vm: MainViewModel) {
                 NavigationBarItem(
                     selected = tab == 0,
                     onClick = { tab = 0 },
-                    icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
-                    label = { Text("Schedule") }
-                )
-                NavigationBarItem(
-                    selected = tab == 1,
-                    onClick = { tab = 1 },
                     icon = { Icon(Icons.Default.Group, contentDescription = null) },
                     label = { Text("Accounts") }
                 )
                 NavigationBarItem(
+                    selected = tab == 1,
+                    onClick = { tab = 1; botsVm.refresh() },
+                    icon = { Icon(Icons.Default.SmartToy, contentDescription = null) },
+                    label = { Text("Bots") }
+                )
+                NavigationBarItem(
                     selected = tab == 2,
-                    onClick = { tab = 2; vm.refresh() },
+                    onClick = { tab = 2 },
+                    icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
+                    label = { Text("Settings") }
+                )
+                NavigationBarItem(
+                    selected = tab == 3,
+                    onClick = { tab = 3; vm.refresh() },
                     icon = { Icon(Icons.Default.History, contentDescription = null) },
                     label = { Text("Logs") }
                 )
@@ -206,8 +220,7 @@ private fun AppScreen(vm: MainViewModel) {
                 .padding(innerPadding)
         ) {
             when (tab) {
-                0 -> ScheduleTab(config, states, vm)
-                1 -> AccountsTab(
+                0 -> AccountsTab(
                     config = config,
                     states = states,
                     onToggle = { id, en -> vm.toggleAccount(id, en) },
@@ -216,7 +229,20 @@ private fun AppScreen(vm: MainViewModel) {
                     onRunNow = { vm.runNow(it) },
                     onDeleteRequest = { deletingAccountId = it.id }
                 )
-                2 -> LogsTab(logs, onClear = { vm.clearLogs() }, onRefresh = { vm.refresh() })
+                1 -> BotsScreen(
+                    vm = botsVm,
+                    batteryOk = batteryOk,
+                    onFixBattery = {
+                        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                            data = Uri.parse("package:${ctx.packageName}")
+                        }
+                        runCatching { ctx.startActivity(intent) }
+                    },
+                    addRequested = addBotRequested,
+                    onAddHandled = { addBotRequested = false }
+                )
+                2 -> ScheduleTab(config, states, vm)
+                3 -> LogsTab(logs, onClear = { vm.clearLogs() }, onRefresh = { vm.refresh() })
             }
         }
     }

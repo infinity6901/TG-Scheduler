@@ -17,9 +17,16 @@ object CleanCopyFilter {
     ): Boolean {
         val haystack = text.lowercase()
         for (tag in requiredHashtags) {
-            val needle = tag.trim().lowercase().removePrefix("#")
+            val trimmed = tag.trim().lowercase()
+            if (trimmed.isEmpty()) continue
+            val needle = trimmed.removePrefix("#")
             if (needle.isEmpty()) continue
-            if (!haystack.contains("#$needle") && !haystack.contains(needle)) return false
+            val present = if (trimmed.startsWith("#")) {
+                haystack.contains("#$needle")
+            } else {
+                haystack.contains(needle)
+            }
+            if (!present) return false
         }
         for (word in blockedWords) {
             val needle = word.trim().lowercase()

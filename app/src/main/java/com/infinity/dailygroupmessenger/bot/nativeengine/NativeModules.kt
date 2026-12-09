@@ -10,6 +10,7 @@ import com.infinity.dailygroupmessenger.bot.nativeengine.modules.CleanCopyModule
 import com.infinity.dailygroupmessenger.bot.nativeengine.modules.JoinApproverModule
 import com.infinity.dailygroupmessenger.bot.nativeengine.modules.KeywordResponderModule
 import com.infinity.dailygroupmessenger.bot.nativeengine.modules.QueuePosterModule
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.serializer
 import java.io.File
@@ -20,6 +21,7 @@ object NativeModules {
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
+        encodeDefaults = true
     }
 
     fun create(config: BotConfig, workDir: File): NativeBotModule? = when (config.nativeModule) {
@@ -33,6 +35,14 @@ object NativeModules {
             KeywordResponderModule(decode(config.moduleConfigJson, KeywordResponderConfig()))
         null -> null
     }
+
+    /** Serializes a typed module config into `BotConfig.moduleConfigJson`. */
+    fun <T> encode(serializer: KSerializer<T>, value: T): String = json.encodeToString(serializer, value)
+
+    /** Decodes a typed module config, falling back to defaults when the JSON is blank or invalid. */
+    fun <T> decodeOr(raw: String, serializer: KSerializer<T>, fallback: T): T = runCatching {
+        if (raw.isBlank()) fallback else json.decodeFromString(serializer, raw)
+    }.getOrDefault(fallback)
 
     private inline fun <reified T> decode(raw: String, fallback: T): T = runCatching {
         json.decodeFromString(serializer<T>(), raw)

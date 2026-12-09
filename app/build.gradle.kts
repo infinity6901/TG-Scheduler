@@ -22,6 +22,11 @@ android {
         applicationId = "com.infinity.dailygroupmessenger"
         minSdk = 26
         targetSdk = 35
+        ndk {
+            // Chaquopy requires abiFilters on the variant. Python 3.13 is 64-bit only:
+            // arm64-v8a for the OnePlus Nord 3, x86_64 for the CI emulator.
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
         // CI: GITHUB_RUN_NUMBER keeps versionCode increasing so signed releases can update each other
         versionCode = (System.getenv("VERSION_CODE") ?: System.getenv("GITHUB_RUN_NUMBER"))?.toIntOrNull() ?: 1
         versionName = "1.0.0"
@@ -60,11 +65,6 @@ android {
 
     buildTypes {
         debug {
-            ndk {
-                // Chaquopy 17 / Python 3.13 ships 64-bit interpreters only; include x86_64 for
-                // the Stage 2 emulator checks.
-                abiFilters += listOf("arm64-v8a", "x86_64")
-            }
             // Sign debug builds with the same release keystore as release builds when available
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
@@ -74,8 +74,9 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             ndk {
-                // Python 3.13 is 64-bit only; the OnePlus Nord 3 target is arm64-v8a.
-                abiFilters += listOf("arm64-v8a")
+                // Release ships arm64-v8a only (the OnePlus Nord 3 target); x86_64 is emulator-only.
+                abiFilters.clear()
+                abiFilters += "arm64-v8a"
             }
             signingConfig = if (hasReleaseSigning) {
                 signingConfigs.getByName("release")

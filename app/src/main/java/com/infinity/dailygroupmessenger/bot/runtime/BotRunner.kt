@@ -23,6 +23,12 @@ interface BotRunner {
     /** Wakes a stalled network call so it reconnects immediately. */
     fun onNetworkAvailable()
 
+    /**
+     * Doze keep-alive tick (CPU was just woken by the heartbeat alarm). Runners may unstick a stalled
+     * poller and run overdue wall-clock work. Must return quickly; heavy work is launched, not awaited.
+     */
+    fun onHeartbeat(nowMs: Long) {}
+
     /** Invoked once when the runner terminates on its own (crash / unrecoverable error). */
     var onTerminated: (() -> Unit)?
 }

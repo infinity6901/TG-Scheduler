@@ -8,7 +8,10 @@ import com.infinity.dailygroupmessenger.bot.nativeengine.obj
 import com.infinity.dailygroupmessenger.bot.nativeengine.text
 import kotlinx.serialization.json.JsonObject
 import java.io.File
-import java.time.LocalDateTime
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.time.Instant
+import java.time.ZoneId
 
 /**
  * Admins forward posts to the bot's DM; the bot stores them and flushes [QueuePosterConfig.postsPerBatch]
@@ -16,14 +19,30 @@ import java.time.LocalDateTime
  */
 class QueuePosterModule(
     private val config: QueuePosterConfig,
-    workDir: File
+    workDir: File,
+    private val clock: () -> Long = System::currentTimeMillis
 ) : NativeBotModule {
 
     override val allowedUpdates: List<String> = listOf("message")
 
     private val queue = PostQueue(File(File(workDir, "data").apply { mkdirs() }, "queue.json"))
     private var paused = false
-    private var lastFlushMs: Long = System.currentTimeMillis()
+    private var lastFlushMs: Long = clock()
+
+    /** Serializes the regular ticker and heartbeat nudges so a due batch is never flushed twice. */
+    private val tickMutex = Mutex()
+
+    private val intervalMs: Long get() = config.intervalHours.coerceAtLeast(1) * 3_600_000L
+
+    /** Wall-clock time of the next scheduled flush (before quiet hours / pause are considered). */
+    val nextPostAtMs: Long get() = lastFlushMs + intervalMs
+
+    /** True when a scheduled flush is due at [nowMs] by the wall clock (ignores monotonic `delay()` drift). */
+    fun isFlushDue(nowMs: Long): Boolean {
+        if (paused) return false
+        if (nowMs < nextPostAtMs) return false
+        return !isQuietHour(Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault()).hour)
+    }
 
     override fun tickIntervalMs(): Long = 60_000L
 
@@ -59,13 +78,19 @@ class QueuePosterModule(
     }
 
     override suspend fun onTick(client: TelegramBotApiClient, log: (String, String) -> Unit) {
-        if (paused) return
-        val now = System.currentTimeMillis()
-        val intervalMs = config.intervalHours.coerceAtLeast(1) * 3_600_000L
-        if (now - lastFlushMs < intervalMs) return
-        if (isQuietHour(LocalDateTime.now().hour)) return
-        flush(client, config.postsPerBatch, log)
-        lastFlushMs = now
+        tickMutex.withLock {
+            val now = clock()
+            if (!isFlushDue(now)) return
+            flush(client, config.postsPerBatch, log)
+            lastFlushMs = now
+        }
+    }
+
+    override suspend fun onHeartbeat(client: TelegramBotApiClient, log: (String, String) -> Unit, nowMs: Long) {
+        if (isFlushDue(nowMs)) {
+            log("INFO", "Heartbeat: scheduled post was overdue (device slept); flushing now.")
+        }
+        onTick(client, log)
     }
 
     private suspend fun handleCommand(
@@ -82,7 +107,7 @@ class QueuePosterModule(
             "/clear" -> "Cleared ${queue.clear()} queued posts."
             "/flush" -> {
                 val sent = flush(client, config.postsPerBatch, log)
-                lastFlushMs = System.currentTimeMillis()
+                lastFlushMs = clock()
                 "Flushed $sent post(s). Pending: ${queue.size()}"
             }
             else -> "Commands: /stats /flush /pause /resume /clear"
@@ -122,7 +147,7 @@ class QueuePosterModule(
         return sent
     }
 
-    private fun isQuietHour(hour: Int): Boolean {
+    internal fun isQuietHour(hour: Int): Boolean {
         val start = config.quietHoursStart.coerceIn(0, 23)
         val end = config.quietHoursEnd.coerceIn(0, 23)
         if (start == end) return false

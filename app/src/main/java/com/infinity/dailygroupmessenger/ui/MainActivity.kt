@@ -16,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -832,6 +833,9 @@ private fun EditAccountDialog(
     )
 }
 
+// Tighter than the Material default (24dp) so "Refresh" never wraps mid-word on narrow screens.
+private val LogButtonPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+
 @Composable
 private fun LogsTab(
     logs: List<LogEntry>,
@@ -856,10 +860,14 @@ private fun LogsTab(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(onClick = onRefresh, modifier = Modifier.weight(1f)) {
+            OutlinedButton(
+                onClick = onRefresh,
+                modifier = Modifier.weight(1f),
+                contentPadding = LogButtonPadding
+            ) {
                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.size(4.dp))
-                Text("Refresh")
+                Text("Refresh", maxLines = 1, softWrap = false)
             }
             OutlinedButton(
                 onClick = {
@@ -871,9 +879,14 @@ private fun LogsTab(
                         .setPrimaryClip(ClipData.newPlainText("logs", text))
                     Toast.makeText(ctx, "Logs copied", Toast.LENGTH_SHORT).show()
                 },
-                modifier = Modifier.weight(1f)
-            ) { Text("Copy") }
-            OutlinedButton(onClick = onClear, modifier = Modifier.weight(1f)) { Text("Clear") }
+                modifier = Modifier.weight(1f),
+                contentPadding = LogButtonPadding
+            ) { Text("Copy", maxLines = 1, softWrap = false) }
+            OutlinedButton(
+                onClick = onClear,
+                modifier = Modifier.weight(1f),
+                contentPadding = LogButtonPadding
+            ) { Text("Clear", maxLines = 1, softWrap = false) }
         }
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -19,6 +19,14 @@ interface NativeBotModule {
     /** Called periodically (default once a minute) for scheduled work such as queue flushes. */
     suspend fun onTick(client: TelegramBotApiClient, log: (String, String) -> Unit) {}
 
+    /**
+     * Heartbeat nudge after the CPU may have slept: coroutine `delay()` runs on the monotonic clock,
+     * which pauses in deep sleep, so scheduled work can be late. Default: run the regular tick now.
+     */
+    suspend fun onHeartbeat(client: TelegramBotApiClient, log: (String, String) -> Unit, nowMs: Long) {
+        onTick(client, log)
+    }
+
     fun tickIntervalMs(): Long = 60_000L
 
     fun workspace(): File? = null

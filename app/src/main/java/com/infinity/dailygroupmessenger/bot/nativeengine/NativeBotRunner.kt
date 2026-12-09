@@ -37,6 +37,10 @@ class NativeBotRunner(override val botId: String) : BotRunner {
     private var module: NativeBotModule? = null
     private var scope: CoroutineScope? = null
     private var logSink: (String, String) -> Unit = { _, _ -> }
+    /** Wall-clock time the last `getUpdates` cycle completed (or the runner started). */
+    @Volatile
+    private var lastPollMs: Long = 0L
+
     @Volatile
     private var stopping = false
     @Volatile
@@ -58,6 +62,7 @@ class NativeBotRunner(override val botId: String) : BotRunner {
         client = api
         stopping = false
         terminated = false
+        lastPollMs = System.currentTimeMillis()
         updateStatus(BotStatus.STARTING)
         log("INFO", "Starting native bot '${config.name}' (${config.nativeModule}).")
 
@@ -84,6 +89,33 @@ class NativeBotRunner(override val botId: String) : BotRunner {
     override fun onNetworkAvailable() {
         networkWake.trySend(Unit)
         client?.cancelCurrent()
+    }
+
+    /**
+     * Doze keep-alive: if no poll cycle finished for [STALL_THRESHOLD_MS] (socket stuck after a CPU deep
+     * sleep or a silent network change), abort the in-flight call and wake any backoff wait so the loop
+     * reconnects now. Also lets the module run overdue wall-clock work.
+     */
+    override fun onHeartbeat(nowMs: Long) {
+        val state = _status.value.status
+        if (stopping || state == BotStatus.STOPPED || state == BotStatus.STOPPING || state == BotStatus.ERROR) return
+        if (isPollStalled(nowMs, lastPollMs, STALL_THRESHOLD_MS)) {
+            log("WARN", "Heartbeat: no poll cycle for ${(nowMs - lastPollMs) / 1_000}s; reconnecting.")
+            lastPollMs = nowMs // give the reconnect a full window before flagging again
+            onNetworkAvailable()
+        }
+        val mod = module ?: return
+        val api = client ?: return
+        val runnerScope = scope ?: return
+        runnerScope.launch {
+            try {
+                mod.onHeartbeat(api, ::log, nowMs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("WARN", "Heartbeat task failed: ${e.message}")
+            }
+        }
     }
 
     /** Waits [ms] or until the network comes back, whichever is first. */
@@ -123,6 +155,7 @@ class NativeBotRunner(override val botId: String) : BotRunner {
                 try {
                     val updates = api.getUpdates(offset, timeoutSec = 25, allowedUpdates = mod.allowedUpdates)
                     backoff = Backoff.INITIAL_MS
+                    lastPollMs = System.currentTimeMillis()
                     if (_status.value.status != BotStatus.RUNNING) updateStatus(BotStatus.RUNNING)
                     for (update in updates) {
                         update.number("update_id")?.let { offset = it + 1 }
@@ -220,5 +253,14 @@ class NativeBotRunner(override val botId: String) : BotRunner {
     private fun log(level: String, text: String) {
         _status.value = _status.value.copy(lastLogLine = text)
         runCatching { logSink(level, text) }
+    }
+
+    companion object {
+        /** A healthy long-poll cycle takes at most ~25s (getUpdates timeout) + processing. */
+        const val STALL_THRESHOLD_MS = 60_000L
+
+        /** True when the last completed poll cycle is older than [thresholdMs]. */
+        fun isPollStalled(nowMs: Long, lastPollMs: Long, thresholdMs: Long): Boolean =
+            nowMs - lastPollMs > thresholdMs
     }
 }

@@ -1,6 +1,5 @@
 package com.infinity.dailygroupmessenger.bot.pythonengine
 
-import android.content.Context
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
 import com.infinity.dailygroupmessenger.bot.model.BotRunState
 import com.infinity.dailygroupmessenger.bot.model.BotStatus
@@ -51,7 +50,7 @@ class PythonBotRunner(override val botId: String) : BotRunner {
     }
 
     override suspend fun start(
-        context: Context,
+        context: android.content.Context?,
         config: BotConfig,
         workDir: File,
         onLog: (String, String) -> Unit
@@ -62,7 +61,8 @@ class PythonBotRunner(override val botId: String) : BotRunner {
         if (!script.exists()) {
             throw IllegalArgumentException("No .py script imported for this bot")
         }
-        PythonRuntimeBridge.ensureStarted(context.applicationContext)
+        val ctx = context ?: throw IllegalArgumentException("Context required to start the Python engine")
+        PythonRuntimeBridge.ensureStarted(ctx.applicationContext)
 
         stopping = false
         terminated = false

@@ -12,7 +12,7 @@ interface BotRunner {
     val status: StateFlow<BotRunState>
 
     suspend fun start(
-        context: Context,
+        context: android.content.Context?,
         config: BotConfig,
         workDir: File,
         onLog: (String, String) -> Unit

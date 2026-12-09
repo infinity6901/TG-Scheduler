@@ -39,7 +39,7 @@ class NativeBotRunner(override val botId: String) : BotRunner {
     private var terminated = false
 
     override suspend fun start(
-        context: android.content.Context,
+        context: android.content.Context?,
         config: BotConfig,
         workDir: File,
         onLog: (String, String) -> Unit

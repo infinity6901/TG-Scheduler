@@ -33,6 +33,17 @@ object BotManager {
     private val stateJobs = ConcurrentHashMap<String, Job>()
     private val restartCounts = ConcurrentHashMap<String, Int>()
 
+    /**
+     * Test hook: inject fake runners. Production keeps the default factory below, which is why
+     * this is `internal` (same module) rather than public API.
+     */
+    internal var runnerFactory: (BotConfig) -> BotRunner = { bot ->
+        when (bot.engine) {
+            BotEngineType.PYTHON_SCRIPT -> PythonBotRunner(bot.id)
+            BotEngineType.KOTLIN_NATIVE -> NativeBotRunner(bot.id)
+        }
+    }
+
     private val _runningCount = MutableStateFlow(0)
     val runningCount: StateFlow<Int> = _runningCount.asStateFlow()
 
@@ -54,7 +65,15 @@ object BotManager {
      * engine unavailable in this build) — the reason is written to the bot's log buffer.
      */
     @Synchronized
-    fun start(context: Context, bot: BotConfig): Boolean {
+    fun start(context: Context, bot: BotConfig): Boolean =
+        start(bot, BotStore(context).workspaceDir(bot.id), context)
+
+    /**
+     * Test-friendly core: starts [bot] in [workDir]. [context] is forwarded to the runner and may be
+     * null when a test's fake runner does not touch it.
+     */
+    @Synchronized
+    internal fun start(bot: BotConfig, workDir: File, context: Context? = null): Boolean {
         if (runners.containsKey(bot.id)) return true
         if (!bot.enabled) {
             logBuffer.log(bot.id, "WARN", "Bot '${bot.name}' is disabled; not starting.")
@@ -76,10 +95,7 @@ object BotManager {
             }
         }
 
-        val runner: BotRunner = when (bot.engine) {
-            BotEngineType.PYTHON_SCRIPT -> PythonBotRunner(bot.id)
-            BotEngineType.KOTLIN_NATIVE -> NativeBotRunner(bot.id)
-        }
+        val runner = runnerFactory(bot)
         runner.onTerminated = { handleUnexpectedTermination(context, bot, runner) }
         val previous = stateJobs.remove(bot.id)
         previous?.cancel()
@@ -104,7 +120,7 @@ object BotManager {
 
         managerScope.launch {
             try {
-                runner.start(context, bot, BotStore(context).workspaceDir(bot.id)) { level, message ->
+                runner.start(context, bot, workDir) { level, message ->
                     logBuffer.log(bot.id, level, message)
                 }
             } catch (e: Exception) {
@@ -152,7 +168,7 @@ object BotManager {
         runners.values.forEach { runCatching { it.onNetworkAvailable() } }
     }
 
-    private fun handleUnexpectedTermination(context: Context, bot: BotConfig, runner: BotRunner) {
+    private fun handleUnexpectedTermination(context: Context?, bot: BotConfig, runner: BotRunner) {
         if (runners[bot.id] !== runner) return
         val status = runner.status.value
         if (!bot.autoRestartOnCrash || status.lastError?.contains("conflict", ignoreCase = true) == true) {
@@ -169,6 +185,10 @@ object BotManager {
         }
         val delayMs = Backoff.crashDelayMs(attempt)
         logBuffer.log(bot.id, "WARN", "Bot crashed; restarting in ${delayMs / 1_000}s (attempt $attempt/5).")
+        if (context == null) {
+            logBuffer.log(bot.id, "WARN", "No application context available; auto-restart skipped.")
+            return
+        }
         managerScope.launch {
             delay(delayMs)
             if (bot.enabled && !runners.containsKey(bot.id)) {

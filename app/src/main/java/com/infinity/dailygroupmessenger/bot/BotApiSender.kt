@@ -35,7 +35,7 @@ class BotApiSender {
         sentChats.forEachIndexed { index, chatId ->
             if (index > 0) {
                 val span = (maxDelaySec - minDelaySec).coerceAtLeast(0)
-                delay((minDelaySec * 1_000L) + Random.nextInt(span + 1).toLong())
+                delay((minDelaySec * 1_000L) + Random().nextInt(span + 1).toLong())
             }
             val ok = try {
                 sendOne(token, chatId, message)

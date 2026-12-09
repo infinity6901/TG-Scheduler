@@ -11,3 +11,12 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep class com.infinity.dailygroupmessenger.model.** { *; }
+
+# Hosted bot engine: config models + generated serializers + native modules survive R8.
+-keep class com.infinity.dailygroupmessenger.bot.**$$serializer { *; }
+-keepclassmembers class com.infinity.dailygroupmessenger.bot.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.infinity.dailygroupmessenger.bot.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}

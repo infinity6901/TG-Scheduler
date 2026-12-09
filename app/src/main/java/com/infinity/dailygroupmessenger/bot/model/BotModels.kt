@@ -1,0 +1,115 @@
+package com.infinity.dailygroupmessenger.bot.model
+
+import kotlinx.serialization.Serializable
+import java.util.UUID
+
+@Serializable
+enum class BotEngineType {
+    PYTHON_SCRIPT,
+    KOTLIN_NATIVE
+}
+
+@Serializable
+enum class NativeModuleType {
+    JOIN_APPROVER,
+    CLEAN_COPY,
+    QUEUE_POSTER,
+    KEYWORD_RESPONDER
+}
+
+/** Lifecycle status strings surfaced to the UI. */
+object BotStatus {
+    const val STOPPED = "STOPPED"
+    const val STARTING = "STARTING"
+    const val RUNNING = "RUNNING"
+    const val RECONNECTING = "RECONNECTING"
+    const val STOPPING = "STOPPING"
+    const val ERROR = "ERROR"
+}
+
+@Serializable
+data class BotConfig(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val engine: BotEngineType,
+    val enabled: Boolean = true,
+    val autoStartOnBoot: Boolean = false,
+    val autoRestartOnCrash: Boolean = true,
+    // Option A (Python)
+    val pythonScriptFileName: String? = null,
+    val pythonEntryFunction: String? = null,
+    val envVars: Map<String, String> = emptyMap(),
+    // Option B (Kotlin Native)
+    val nativeModule: NativeModuleType? = null,
+    val botToken: String = "",
+    val moduleConfigJson: String = "{}"
+)
+
+@Serializable
+data class BotRunState(
+    val botId: String = "",
+    val status: String = BotStatus.STOPPED,
+    val startedAtEpochMs: Long? = null,
+    val lastError: String? = null,
+    val lastLogLine: String? = null
+)
+
+@Serializable
+data class BotLogLine(
+    val timestampMs: Long = System.currentTimeMillis(),
+    val botId: String,
+    val level: String = "INFO",
+    val text: String
+)
+
+// ---------------------------------------------------------------------------------------------
+// Typed per-module configuration payloads (stored serialized inside BotConfig.moduleConfigJson).
+// ---------------------------------------------------------------------------------------------
+
+@Serializable
+data class JoinApproverConfig(
+    val targetChatIds: List<String> = emptyList(),
+    val mode: String = MODE_APPROVE_ALL,
+    val delaySec: Int = 0,
+    val welcomeDmText: String = ""
+) {
+    companion object {
+        const val MODE_APPROVE_ALL = "APPROVE_ALL"
+        const val MODE_DECLINE_ALL = "DECLINE_ALL"
+    }
+}
+
+@Serializable
+data class CleanCopyConfig(
+    val sourceChatIds: List<String> = emptyList(),
+    val destChatId: String = "",
+    val stripCaption: Boolean = false,
+    val footerText: String = "",
+    val requiredHashtags: List<String> = emptyList(),
+    val blockedWords: List<String> = emptyList()
+)
+
+@Serializable
+data class QueuePosterConfig(
+    val adminUserIds: List<Long> = emptyList(),
+    val targetChatId: String = "",
+    val postsPerBatch: Int = 1,
+    val intervalHours: Int = 24,
+    val quietHoursStart: Int = 23,
+    val quietHoursEnd: Int = 8,
+    val shuffleQueue: Boolean = false
+)
+
+@Serializable
+data class KeywordRule(
+    val pattern: String = "",
+    val isRegex: Boolean = false,
+    val replyText: String = "",
+    val cooldownSec: Int = 60
+)
+
+@Serializable
+data class KeywordResponderConfig(
+    val rules: List<KeywordRule> = emptyList(),
+    val allowedChatIds: List<String> = emptyList()
+)

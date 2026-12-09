@@ -256,7 +256,7 @@ class TdAccountSession(
         }
 
         val deadline = System.currentTimeMillis() + confirmTimeoutMs
-        while (queued.keys.any { it !in outcomes } && System.currentTimeMillis() < deadline) {
+        while (queued.keys.any { !outcomes.containsKey(it) } && System.currentTimeMillis() < deadline) {
             delay(500L)
         }
 

@@ -85,7 +85,7 @@ echo "=== TDLib Native Smoke Check ==="
 adb shell am broadcast -n "${PKG}/.debug.TdSmokeReceiver" -a "${PKG}.TDLIB_SMOKE" > "$OUT_DIR/ci-logs/tdlib-smoke-broadcast.log" 2>&1 || true
 SMOKE_RESULT=""
 for _ in $(seq 1 30); do
-  adb logcat -d -s TdSmoke:I TdSmoke:E > "$OUT_DIR/ci-logs/tdlib-smoke.log" 2>&1 || true
+  adb logcat -d > "$OUT_DIR/ci-logs/tdlib-smoke.log" 2>&1 || true
   if grep -q "TDLIB_SMOKE_OK" "$OUT_DIR/ci-logs/tdlib-smoke.log"; then SMOKE_RESULT="OK"; break; fi
   if grep -q "TDLIB_SMOKE_FAIL" "$OUT_DIR/ci-logs/tdlib-smoke.log"; then SMOKE_RESULT="FAIL"; break; fi
   sleep 2

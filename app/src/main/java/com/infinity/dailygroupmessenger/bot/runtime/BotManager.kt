@@ -7,7 +7,6 @@ import com.infinity.dailygroupmessenger.bot.model.BotEngineType
 import com.infinity.dailygroupmessenger.bot.model.BotLogLine
 import com.infinity.dailygroupmessenger.bot.model.BotRunState
 import com.infinity.dailygroupmessenger.bot.model.BotStatus
-import com.infinity.dailygroupmessenger.bot.nativeengine.Backoff
 import com.infinity.dailygroupmessenger.bot.nativeengine.NativeBotRunner
 import com.infinity.dailygroupmessenger.bot.pythonengine.PythonBotRunner
 import kotlinx.coroutines.CoroutineScope
@@ -32,7 +31,14 @@ object BotManager {
     private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val runners = ConcurrentHashMap<String, BotRunner>()
     private val stateJobs = ConcurrentHashMap<String, Job>()
-    private val restartCounts = ConcurrentHashMap<String, Int>()
+    /** Crash history per bot. Only a user-initiated start/stop clears it, never an auto-restart. */
+    private val crashBackoffs = ConcurrentHashMap<String, CrashBackoff>()
+
+    /** Bots waiting out a crash-restart delay. They still count as running so the host service stays up. */
+    private val pendingRestarts = ConcurrentHashMap<String, Job>()
+
+    /** Test hook: shorter delays / different limits. */
+    internal var backoffFactory: () -> CrashBackoff = { CrashBackoff() }
 
     /**
      * Test hook: inject fake runners. Production keeps the default factory below, which is why
@@ -74,7 +80,17 @@ object BotManager {
      * null when a test's fake runner does not touch it.
      */
     @Synchronized
-    internal fun start(bot: BotConfig, workDir: File, context: Context? = null): Boolean {
+    internal fun start(bot: BotConfig, workDir: File, context: Context? = null): Boolean =
+        startInternal(bot, workDir, context, userInitiated = true)
+
+    @Synchronized
+    private fun startInternal(bot: BotConfig, workDir: File, context: Context?, userInitiated: Boolean): Boolean {
+        if (userInitiated) {
+            // A manual start supersedes a pending auto-restart and wipes the crash history.
+            pendingRestarts.remove(bot.id)?.cancel()
+            crashBackoffs.remove(bot.id)
+            publishRunningCount()
+        }
         if (runners.containsKey(bot.id)) return true
         if (!bot.enabled) {
             logBuffer.log(bot.id, "WARN", "Bot '${bot.name}' is disabled; not starting.")
@@ -97,18 +113,17 @@ object BotManager {
         }
 
         val runner = runnerFactory(bot)
-        runner.onTerminated = { handleUnexpectedTermination(context, bot, runner) }
+        runner.onTerminated = { handleUnexpectedTermination(context, bot, workDir, runner) }
         val previous = stateJobs.remove(bot.id)
         previous?.cancel()
         runners[bot.id] = runner
-        _runningCount.value = runners.size
+        publishRunningCount()
         _states.value = _states.value + (bot.id to runner.status.value.scrubbed())
         stateJobs[bot.id] = managerScope.launch {
             runner.status.collect { state ->
                 _states.value = _states.value + (bot.id to state.scrubbed())
             }
         }
-        restartCounts.remove(bot.id)
         logBuffer.log(
             bot.id,
             "INFO",
@@ -133,9 +148,20 @@ object BotManager {
     }
 
     fun stop(botId: String) {
-        val runner = synchronized(this) { runners.remove(botId) } ?: return
+        val runner = synchronized(this) {
+            pendingRestarts.remove(botId)?.cancel()
+            crashBackoffs.remove(botId)
+            runners.remove(botId)
+        }
+        if (runner == null) {
+            // Nothing running, but a waiting restart or a stale Error entry may need clearing.
+            synchronized(this) {
+                publishRunningCount()
+                _states.value = _states.value - botId
+            }
+            return
+        }
         runner.onTerminated = null
-        restartCounts.remove(botId)
         removeRunner(botId)
         managerScope.launch { runCatching { runner.stop() } }
     }
@@ -144,18 +170,19 @@ object BotManager {
         val all = synchronized(this) {
             val copy = runners.values.toList()
             runners.clear()
+            pendingRestarts.values.forEach { it.cancel() }
+            pendingRestarts.clear()
+            crashBackoffs.clear()
             copy
         }
-        if (all.isEmpty()) {
-            _runningCount.value = 0
-            return
-        }
         all.forEach { it.onTerminated = null }
-        restartCounts.clear()
         stateJobs.values.forEach { it.cancel() }
         stateJobs.clear()
-        _runningCount.value = 0
-        _states.value = emptyMap()
+        synchronized(this) {
+            publishRunningCount()
+            _states.value = emptyMap()
+        }
+        if (all.isEmpty()) return
         managerScope.launch {
             all.forEach { runner -> runCatching { runner.stop() } }
         }
@@ -169,32 +196,57 @@ object BotManager {
         runners.values.forEach { runCatching { it.onNetworkAvailable() } }
     }
 
-    private fun handleUnexpectedTermination(context: Context?, bot: BotConfig, runner: BotRunner) {
-        if (runners[bot.id] !== runner) return
-        val status = runner.status.value
-        if (!bot.autoRestartOnCrash || status.lastError?.contains("conflict", ignoreCase = true) == true) {
-            logBuffer.log(bot.id, "WARN", "Bot stopped unexpectedly and will not be restarted.")
-            removeRunner(bot.id)
-            return
-        }
-        removeRunner(bot.id)
-        val attempt = (restartCounts[bot.id] ?: 0) + 1
-        restartCounts[bot.id] = attempt
-        if (attempt > 5) {
-            logBuffer.log(bot.id, "ERROR", "Bot crashed 5 times; auto-restart halted. Check the logs.")
-            return
-        }
-        val delayMs = Backoff.crashDelayMs(attempt)
-        logBuffer.log(bot.id, "WARN", "Bot crashed; restarting in ${delayMs / 1_000}s (attempt $attempt/5).")
-        if (context == null) {
-            logBuffer.log(bot.id, "WARN", "No application context available; auto-restart skipped.")
-            return
-        }
-        managerScope.launch {
-            delay(delayMs)
-            if (bot.enabled && !runners.containsKey(bot.id)) {
-                start(context, bot)
+    private fun handleUnexpectedTermination(context: Context?, bot: BotConfig, workDir: File, runner: BotRunner) {
+        synchronized(this) {
+            if (runners[bot.id] !== runner) return
+            val status = runner.status.value
+            val conflict = status.lastError?.contains("conflict", ignoreCase = true) == true
+            if (!bot.autoRestartOnCrash || status.fatal || conflict) {
+                logBuffer.log(bot.id, "WARN", "Bot stopped unexpectedly and will not be restarted.")
+                removeRunner(bot.id)
+                if (status.fatal || conflict) {
+                    _states.value = _states.value + (bot.id to status.copy(status = BotStatus.ERROR).scrubbed())
+                }
+                return
             }
+
+            val backoff = crashBackoffs.getOrPut(bot.id) { backoffFactory() }
+            val delayMs = backoff.onCrash()
+            if (delayMs == null) {
+                logBuffer.log(bot.id, "ERROR", "Bot crashed too many times; auto-restart halted. Check the logs.")
+                removeRunner(bot.id)
+                _states.value = _states.value + (bot.id to status.copy(
+                    status = BotStatus.ERROR,
+                    lastError = "Auto-restart halted after repeated crashes"
+                ).scrubbed())
+                return
+            }
+
+            logBuffer.log(bot.id, "WARN", "Bot crashed; restarting in ${delayMs / 1_000.0}s.")
+            // Register the pending restart BEFORE the runner disappears, so the running count never
+            // dips to 0 in between (that would make BotHostService stop itself mid-backoff).
+            val restart = managerScope.launch {
+                delay(delayMs)
+                synchronized(this@BotManager) {
+                    if (pendingRestarts[bot.id] !== coroutineContext[Job]) return@launch
+                    pendingRestarts.remove(bot.id)
+                }
+                if (bot.enabled) {
+                    startInternal(bot, workDir, context, userInitiated = false)
+                } else {
+                    synchronized(this@BotManager) {
+                        publishRunningCount()
+                        _states.value = _states.value - bot.id
+                    }
+                }
+            }
+            pendingRestarts[bot.id] = restart
+            removeRunner(bot.id)
+            _states.value = _states.value + (bot.id to BotRunState(
+                botId = bot.id,
+                status = BotStatus.RECONNECTING,
+                lastError = status.lastError
+            ).scrubbed())
         }
     }
 
@@ -202,9 +254,13 @@ object BotManager {
         synchronized(this) {
             runners.remove(botId)
             stateJobs.remove(botId)?.cancel()
-            _runningCount.value = runners.size
+            publishRunningCount()
             _states.value = _states.value - botId
         }
+    }
+
+    private fun publishRunningCount() {
+        _runningCount.value = runners.size + pendingRestarts.size
     }
 
     fun statusSummary(): String {

@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +29,9 @@ class NativeBotRunner(override val botId: String) : BotRunner {
 
     private val _status = MutableStateFlow(BotRunState(botId = botId))
     override val status: StateFlow<BotRunState> = _status.asStateFlow()
+
+    /** Signalled when connectivity returns, so a backoff wait ends early instead of running out. */
+    private val networkWake = Channel<Unit>(Channel.CONFLATED)
 
     private var client: TelegramBotApiClient? = null
     private var module: NativeBotModule? = null
@@ -78,25 +82,47 @@ class NativeBotRunner(override val botId: String) : BotRunner {
     }
 
     override fun onNetworkAvailable() {
+        networkWake.trySend(Unit)
         client?.cancelCurrent()
+    }
+
+    /** Waits [ms] or until the network comes back, whichever is first. */
+    private suspend fun waitBackoff(ms: Long) {
+        withTimeoutOrNull(ms) { networkWake.receive() }
     }
 
     private suspend fun pollLoop(mod: NativeBotModule, api: TelegramBotApiClient) {
         var offset: Long? = null
         var backoff = Backoff.INITIAL_MS
-        var consecutiveFailures = 0
         try {
-            val me = api.getMe()
-            val handle = me.username?.let { "@$it" } ?: me.id.toString()
-            log("INFO", "Authenticated with Telegram as $handle.")
-            updateStatus(BotStatus.RUNNING)
+            try {
+                val me = api.getMe()
+                val handle = me.username?.let { "@$it" } ?: me.id.toString()
+                log("INFO", "Authenticated with Telegram as $handle.")
+                updateStatus(BotStatus.RUNNING)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: TelegramApiException) {
+                if (e.code in 400..499) {
+                    // Invalid / revoked token etc.: restarting cannot fix this.
+                    log("ERROR", "Bot API error ${e.code}: ${e.message}")
+                    updateStatus(BotStatus.ERROR, e.message, fatal = true)
+                    finishUnexpectedly()
+                    return
+                }
+                log("WARN", "Telegram unavailable (${e.message}); polling loop will keep retrying.")
+                updateStatus(BotStatus.RECONNECTING, e.message)
+            } catch (e: Exception) {
+                // Offline at start (e.g. right after boot): the poll loop reconnects with backoff.
+                log("WARN", "Cannot reach Telegram yet (${e.message ?: e.javaClass.simpleName}); will keep retrying.")
+                updateStatus(BotStatus.RECONNECTING, e.message)
+            }
             mod.onStart(api, ::log)
 
             while (true) {
                 try {
                     val updates = api.getUpdates(offset, timeoutSec = 25, allowedUpdates = mod.allowedUpdates)
                     backoff = Backoff.INITIAL_MS
-                    consecutiveFailures = 0
                     if (_status.value.status != BotStatus.RUNNING) updateStatus(BotStatus.RUNNING)
                     for (update in updates) {
                         update.number("update_id")?.let { offset = it + 1 }
@@ -113,30 +139,24 @@ class NativeBotRunner(override val botId: String) : BotRunner {
                 } catch (e: TelegramConflictException) {
                     log("ERROR", "409 Conflict: ${e.message}")
                     log("ERROR", "Another instance is polling this bot token. Stopping to avoid a loop.")
-                    updateStatus(BotStatus.ERROR, "Conflict: another instance is polling this token")
+                    updateStatus(BotStatus.ERROR, "Conflict: another instance is polling this token", fatal = true)
                     finishUnexpectedly()
                     return
                 } catch (e: TelegramRateLimitException) {
                     log("WARN", "Rate limited; waiting ${e.retryAfterSec}s before retrying.")
                     updateStatus(BotStatus.RECONNECTING, "Rate limited")
-                    delay(e.retryAfterSec * 1_000L)
+                    delay(e.retryAfterSec * 1_000L) // Telegram-mandated wait: a network change must not cut it short
                 } catch (e: TelegramApiException) {
-                    log("ERROR", "Bot API error ${e.code}: ${e.message}")
-                    updateStatus(BotStatus.ERROR, e.message)
-                    finishUnexpectedly()
-                    return
-                } catch (e: Exception) {
-                    consecutiveFailures++
-                    log("WARN", "Polling error: ${e.message ?: e.javaClass.simpleName}. Reconnecting in ${backoff}ms.")
-                    updateStatus(BotStatus.RECONNECTING, e.message)
-                    delay(backoff)
-                    backoff = Backoff.next(backoff)
-                    if (consecutiveFailures >= 10) {
-                        log("ERROR", "Too many consecutive failures; giving up.")
-                        updateStatus(BotStatus.ERROR, e.message)
+                    if (e.code in 400..499) {
+                        log("ERROR", "Bot API error ${e.code}: ${e.message}")
+                        updateStatus(BotStatus.ERROR, e.message, fatal = true)
                         finishUnexpectedly()
                         return
                     }
+                    backoff = reconnectWait(e, backoff) // 5xx: Telegram-side hiccup, retry
+                } catch (e: Exception) {
+                    // Network trouble never ends the bot: keep retrying (2s..30s) and wake on connectivity.
+                    backoff = reconnectWait(e, backoff)
                 }
             }
         } catch (e: CancellationException) {
@@ -146,6 +166,13 @@ class NativeBotRunner(override val botId: String) : BotRunner {
             updateStatus(BotStatus.ERROR, e.message)
             finishUnexpectedly()
         }
+    }
+
+    private suspend fun reconnectWait(e: Exception, backoff: Long): Long {
+        log("WARN", "Polling error: ${e.message ?: e.javaClass.simpleName}. Reconnecting in ${backoff}ms.")
+        updateStatus(BotStatus.RECONNECTING, e.message)
+        waitBackoff(backoff)
+        return Backoff.next(backoff)
     }
 
     private suspend fun tickLoop(mod: NativeBotModule, api: TelegramBotApiClient) {
@@ -172,7 +199,7 @@ class NativeBotRunner(override val botId: String) : BotRunner {
         if (!stopping) onTerminated?.invoke()
     }
 
-    private fun updateStatus(status: String, error: String? = null) {
+    private fun updateStatus(status: String, error: String? = null, fatal: Boolean = false) {
         val current = _status.value
         _status.value = current.copy(
             status = status,
@@ -185,7 +212,8 @@ class NativeBotRunner(override val botId: String) : BotRunner {
                 error != null -> error
                 status == BotStatus.RUNNING -> null
                 else -> current.lastError
-            }
+            },
+            fatal = fatal
         )
     }
 

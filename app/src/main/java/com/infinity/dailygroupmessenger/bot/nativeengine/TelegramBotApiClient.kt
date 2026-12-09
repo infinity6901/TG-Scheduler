@@ -2,6 +2,7 @@ package com.infinity.dailygroupmessenger.bot.nativeengine
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
@@ -159,10 +160,31 @@ class TelegramBotApiClient(
         return call("sendPhoto", payload).jsonObject
     }
 
+    /**
+     * Calls a Bot API method. On HTTP 429 every method except `getUpdates` waits out `retry_after`
+     * and retries (a few times), so a burst of sends/approvals is slowed down instead of dropped.
+     * `getUpdates` still throws: the polling loop owns that wait.
+     */
     private suspend fun call(
         method: String,
         payload: JsonObject = buildJsonObject { },
         readTimeoutMs: Int = 30_000
+    ): JsonElement {
+        var attempts = 0
+        while (true) {
+            try {
+                return callOnce(method, payload, readTimeoutMs)
+            } catch (e: TelegramRateLimitException) {
+                if (method == "getUpdates" || ++attempts > MAX_RATE_LIMIT_RETRIES) throw e
+                delay(e.retryAfterSec.coerceAtMost(MAX_RETRY_AFTER_SEC) * 1_000L)
+            }
+        }
+    }
+
+    private suspend fun callOnce(
+        method: String,
+        payload: JsonObject,
+        readTimeoutMs: Int
     ): JsonElement = withContext(Dispatchers.IO) {
         ensureActive()
         val connection = (URL("$baseUrl/bot$token/$method").openConnection() as HttpURLConnection)
@@ -205,5 +227,10 @@ class TelegramBotApiClient(
             currentConnection.compareAndSet(connection, null)
             runCatching { connection.disconnect() }
         }
+    }
+
+    companion object {
+        const val MAX_RATE_LIMIT_RETRIES = 3
+        const val MAX_RETRY_AFTER_SEC = 120L
     }
 }

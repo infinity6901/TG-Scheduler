@@ -28,12 +28,14 @@ class BotManagerLifecycleTest {
 
     private val root: File = Files.createTempDirectory("tg-bot-test").toFile()
     private val defaultFactory = BotManager.runnerFactory
+    private val defaultBackoff = BotManager.backoffFactory
     private val fakes = mutableMapOf<String, FakeRunner>()
 
     @After
     fun tearDown() = runBlocking {
         fakes.clear()
         BotManager.runnerFactory = defaultFactory
+        BotManager.backoffFactory = defaultBackoff
         BotManager.stopAll()
         var i = 0
         while (i < 40 && BotManager.runningCount.value > 0) {
@@ -164,6 +166,72 @@ class BotManagerLifecycleTest {
         assertEquals(1, fake.startCount)
     }
 
+    private fun backoffOf(vararg delaysMs: Long) {
+        BotManager.backoffFactory = { CrashBackoff(delaysMs = delaysMs) }
+    }
+
+    @Test
+    fun `crash loop halts after five restarts instead of restarting forever`() = runBlocking {
+        installFakes()
+        backoffOf(10, 10, 10, 10, 10)
+        val bot = nativeBot().copy(autoRestartOnCrash = true)
+        val fake = fakeOf(bot.id)
+        fake.selfTerminate = true
+        assertTrue(BotManager.start(bot, workDir(bot.id)))
+        waitFor(5_000) { fake.startCount == 6 } // first start + 5 restarts
+        Thread.sleep(300)
+        assertEquals(6, fake.startCount)
+        assertFalse(BotManager.isRunning(bot.id))
+        assertEquals(0, BotManager.runningCount.value)
+        assertEquals(BotStatus.ERROR, BotManager.stateFor(bot.id)?.status)
+    }
+
+    @Test
+    fun `bot waiting to restart still counts as running so the host service stays alive`() = runBlocking {
+        installFakes()
+        backoffOf(600)
+        val bot = nativeBot().copy(autoRestartOnCrash = true)
+        val fake = fakeOf(bot.id)
+        fake.selfTerminate = true
+        BotManager.start(bot, workDir(bot.id))
+        waitFor { fake.startCount == 1 && !BotManager.isRunning(bot.id) }
+        assertEquals(1, BotManager.runningCount.value)
+        assertEquals(BotStatus.RECONNECTING, BotManager.stateFor(bot.id)?.status)
+        waitFor(3_000) { fake.startCount == 2 }
+    }
+
+    @Test
+    fun `fatal error is never auto-restarted`() = runBlocking {
+        installFakes()
+        backoffOf(10)
+        val bot = nativeBot().copy(autoRestartOnCrash = true)
+        val fake = fakeOf(bot.id)
+        fake.selfTerminate = true
+        fake.fatal = true
+        BotManager.start(bot, workDir(bot.id))
+        waitFor { fake.startCount == 1 && !BotManager.isRunning(bot.id) }
+        Thread.sleep(300)
+        assertEquals(1, fake.startCount)
+        assertEquals(0, BotManager.runningCount.value)
+        assertEquals(BotStatus.ERROR, BotManager.stateFor(bot.id)?.status)
+    }
+
+    @Test
+    fun `stopping during the restart delay cancels the restart`() = runBlocking {
+        installFakes()
+        backoffOf(400)
+        val bot = nativeBot().copy(autoRestartOnCrash = true)
+        val fake = fakeOf(bot.id)
+        fake.selfTerminate = true
+        BotManager.start(bot, workDir(bot.id))
+        waitFor { fake.startCount == 1 && !BotManager.isRunning(bot.id) }
+        BotManager.stop(bot.id)
+        Thread.sleep(700)
+        assertEquals(1, fake.startCount)
+        assertEquals(0, BotManager.runningCount.value)
+        assertNull(BotManager.stateFor(bot.id))
+    }
+
     @Test
     fun `notifyNetworkAvailable wakes every runner`() = runBlocking {
         installFakes()
@@ -178,7 +246,8 @@ class BotManagerLifecycleTest {
     private class FakeRunner(
         override val botId: String,
         var failStart: Boolean = false,
-        var selfTerminate: Boolean = false
+        var selfTerminate: Boolean = false,
+        var fatal: Boolean = false
     ) : BotRunner {
         private val _status = MutableStateFlow(BotRunState(botId = botId))
         override val status: StateFlow<BotRunState> = _status.asStateFlow()
@@ -197,7 +266,12 @@ class BotManagerLifecycleTest {
             if (failStart) throw IllegalArgumentException("start failed")
             delay(30)
             _status.value = _status.value.copy(status = BotStatus.RUNNING, startedAtEpochMs = System.currentTimeMillis())
-            if (selfTerminate) onTerminated?.invoke()
+            if (selfTerminate) {
+                if (fatal) {
+                    _status.value = _status.value.copy(status = BotStatus.ERROR, lastError = "Unauthorized", fatal = true)
+                }
+                onTerminated?.invoke()
+            }
         }
 
         override suspend fun stop(timeoutMs: Long) {

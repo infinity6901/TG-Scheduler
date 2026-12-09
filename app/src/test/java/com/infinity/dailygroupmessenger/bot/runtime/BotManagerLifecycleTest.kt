@@ -66,7 +66,7 @@ class BotManagerLifecycleTest {
         BotManager.runnerFactory = { bot -> fakes.getOrPut(bot.id) { FakeRunner(bot.id) } }
     }
 
-    private fun fakeOf(id: String) = fakes[id] ?: error("No fake for $id")
+    private fun fakeOf(id: String) = fakes.getOrPut(id) { FakeRunner(id) }
 
     private fun waitFor(maxMs: Long = 3000, intervalMs: Long = 50, block: () -> Boolean) {
         val deadline = System.currentTimeMillis() + maxMs
@@ -120,6 +120,7 @@ class BotManagerLifecycleTest {
         assertTrue(BotManager.start(bot, workDir(bot.id)))
         assertTrue(BotManager.start(bot, workDir(bot.id))) // idempotent
         assertEquals(1, BotManager.runningCount.value)
+        waitFor { fakeOf(bot.id).startCount == 1 }
         assertEquals(1, fakeOf(bot.id).startCount)
         BotManager.stop(bot.id)
     }

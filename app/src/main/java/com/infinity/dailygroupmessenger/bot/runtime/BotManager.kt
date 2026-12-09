@@ -9,6 +9,7 @@ import com.infinity.dailygroupmessenger.bot.model.BotRunState
 import com.infinity.dailygroupmessenger.bot.model.BotStatus
 import com.infinity.dailygroupmessenger.bot.nativeengine.Backoff
 import com.infinity.dailygroupmessenger.bot.nativeengine.NativeBotRunner
+import com.infinity.dailygroupmessenger.bot.pythonengine.PythonBotRunner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,19 +61,25 @@ object BotManager {
             return false
         }
         if (bot.engine == BotEngineType.PYTHON_SCRIPT) {
-            logBuffer.log(bot.id, "ERROR", "Python engine is not available in this build.")
-            return false
-        }
-        if (bot.botToken.isBlank()) {
-            logBuffer.log(bot.id, "ERROR", "Bot token is empty; cannot start '${bot.name}'.")
-            return false
-        }
-        if (bot.nativeModule == null) {
-            logBuffer.log(bot.id, "ERROR", "No native module selected for '${bot.name}'.")
-            return false
+            if (bot.pythonScriptFileName.isNullOrBlank()) {
+                logBuffer.log(bot.id, "ERROR", "No .py script imported for '${bot.name}'.")
+                return false
+            }
+        } else {
+            if (bot.botToken.isBlank()) {
+                logBuffer.log(bot.id, "ERROR", "Bot token is empty; cannot start '${bot.name}'.")
+                return false
+            }
+            if (bot.nativeModule == null) {
+                logBuffer.log(bot.id, "ERROR", "No native module selected for '${bot.name}'.")
+                return false
+            }
         }
 
-        val runner = NativeBotRunner(bot.id)
+        val runner: BotRunner = when (bot.engine) {
+            BotEngineType.PYTHON_SCRIPT -> PythonBotRunner(bot.id)
+            BotEngineType.KOTLIN_NATIVE -> NativeBotRunner(bot.id)
+        }
         runner.onTerminated = { handleUnexpectedTermination(context, bot, runner) }
         val previous = stateJobs.remove(bot.id)
         previous?.cancel()
@@ -85,11 +92,19 @@ object BotManager {
             }
         }
         restartCounts.remove(bot.id)
-        logBuffer.log(bot.id, "INFO", "Launching native bot '${bot.name}'.")
+        logBuffer.log(
+            bot.id,
+            "INFO",
+            if (bot.engine == BotEngineType.PYTHON_SCRIPT) {
+                "Launching Python bot '${bot.name}'."
+            } else {
+                "Launching native bot '${bot.name}'."
+            }
+        )
 
         managerScope.launch {
             try {
-                runner.start(bot, BotStore(context).workspaceDir(bot.id)) { level, message ->
+                runner.start(context, bot, BotStore(context).workspaceDir(bot.id)) { level, message ->
                     logBuffer.log(bot.id, level, message)
                 }
             } catch (e: Exception) {

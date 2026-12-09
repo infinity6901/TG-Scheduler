@@ -14,6 +14,13 @@
 
 # Hosted bot engine: config models + generated serializers + native modules survive R8.
 -keep class com.infinity.dailygroupmessenger.bot.**$$serializer { *; }
+# The Python engine calls back into Kotlin by method name (sink.log), so keep the bridge intact.
+-keep class com.infinity.dailygroupmessenger.bot.pythonengine.** { *; }
+-keep interface com.infinity.dailygroupmessenger.bot.pythonengine.** { *; }
+
+# Chaquopy is driven from native code / JNI; keep its runtime classes reachable.
+-keep class com.chaquo.python.** { *; }
+-dontwarn com.chaquo.python.**
 -keepclassmembers class com.infinity.dailygroupmessenger.bot.** {
     *** Companion;
 }

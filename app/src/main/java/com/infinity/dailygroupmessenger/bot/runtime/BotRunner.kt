@@ -1,5 +1,6 @@
 package com.infinity.dailygroupmessenger.bot.runtime
 
+import android.content.Context
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
 import com.infinity.dailygroupmessenger.bot.model.BotRunState
 import java.io.File
@@ -10,7 +11,12 @@ interface BotRunner {
     val botId: String
     val status: StateFlow<BotRunState>
 
-    suspend fun start(config: BotConfig, workDir: File, onLog: (String, String) -> Unit)
+    suspend fun start(
+        context: Context,
+        config: BotConfig,
+        workDir: File,
+        onLog: (String, String) -> Unit
+    )
 
     suspend fun stop(timeoutMs: Long = 5_000L)
 

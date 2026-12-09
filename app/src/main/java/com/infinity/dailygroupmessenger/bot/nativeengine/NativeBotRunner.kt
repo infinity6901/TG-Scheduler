@@ -38,7 +38,12 @@ class NativeBotRunner(override val botId: String) : BotRunner {
     @Volatile
     private var terminated = false
 
-    override suspend fun start(config: BotConfig, workDir: File, onLog: (String, String) -> Unit) {
+    override suspend fun start(
+        context: android.content.Context,
+        config: BotConfig,
+        workDir: File,
+        onLog: (String, String) -> Unit
+    ) {
         if (scope != null) return
         logSink = onLog
         if (config.botToken.isBlank()) throw IllegalArgumentException("Bot token is empty")

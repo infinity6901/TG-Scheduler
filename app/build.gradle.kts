@@ -5,6 +5,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
+    id("com.chaquo.python")
 }
 
 val releaseStoreFilePath = System.getenv("RELEASE_STORE_FILE")?.takeIf { it.isNotBlank() }
@@ -60,8 +61,9 @@ android {
     buildTypes {
         debug {
             ndk {
-                // Include x86_64 so Stage 2 Android emulator checks install cleanly
-                abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+                // Chaquopy 17 / Python 3.13 ships 64-bit interpreters only; include x86_64 for
+                // the Stage 2 emulator checks.
+                abiFilters += listOf("arm64-v8a", "x86_64")
             }
             // Sign debug builds with the same release keystore as release builds when available
             if (hasReleaseSigning) {
@@ -72,7 +74,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             ndk {
-                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+                // Python 3.13 is 64-bit only; the OnePlus Nord 3 target is arm64-v8a.
+                abiFilters += listOf("arm64-v8a")
             }
             signingConfig = if (hasReleaseSigning) {
                 signingConfigs.getByName("release")
@@ -108,6 +111,17 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        // Embedded CPython for stdlib-only user bot scripts. No pip packages are bundled, so the
+        // build never needs network access to PyPI and the APK stays as small as possible.
+        version = "3.13"
+        pyc {
+            src = false
         }
     }
 }

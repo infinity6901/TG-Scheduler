@@ -1,0 +1,27 @@
+# Daily Group Messenger (Android)
+
+Standalone Kotlin + Jetpack Compose (Material 3) + TDLib Android app that sends a configured message once per day to multiple Telegram groups across multiple accounts, with independent randomized send times inside your daily window.
+
+## Features
+- **Multi-account TDLib** with in-app Phone / OTP / 2FA login. Every account has its own session directory and its own database key, which is wrapped by the Android Keystore (`db.key.enc`).
+- **Per-account overrides**: API ID/Hash, timeframe (`HH:MM`, `24:00` = end of day, overnight windows such as `22:00`-`02:00` supported), message, groups and group-order shuffling.
+- **Reliable background execution**: `AlarmManager.setExactAndAllowWhileIdle()` (alarm-clock fallback when the exact-alarm permission is missing) + short-lived `SendWorkerService` foreground runner + `BootReceiver` (reboot, time/zone change, app update, exact-alarm permission change).
+- **Verified delivery**: a day only counts as sent when Telegram confirms a message (`UpdateMessageSendSucceeded`). A run where nothing is delivered is retried up to 3 times, 15 minutes apart.
+- **Safe session handling**: re-login and account deletion log the session out of Telegram; one lock per account prevents two TDLib clients on the same directory.
+- **Master Pause/Resume**, `{date}` / `{day}` message template variables, redacted JSON config export / import (login state is never imported), delete confirmation, and filterable monospace logs.
+
+## Notes
+- Sending the same text to many groups from user accounts can trigger Telegram's spam limits. Keep group counts modest and delays non-zero.
+- `com.github.tdlibx:td` is a third-party prebuilt native library served by JitPack (restricted to that group in `settings.gradle.kts`). Consider building TDLib yourself and adding Gradle dependency verification before distributing builds.
+- Config export redacts API hashes; the Telegram sessions themselves are never exported.
+
+## CI, Emulator QA, Signing & Releases (`.github/workflows/qa-build-test.yml`)
+Add these repository secrets in GitHub (**Settings -> Secrets and variables -> Actions**) for signed release APKs and GitHub Releases:
+- `SIGNING_KEY` (or `SIGN_KEY`): base64-encoded `.keystore`/`.jks` file (`base64 -w0 release.keystore`)
+- `ALIAS`: keystore key alias
+- `KEY_PASSWORD`: key password
+- `KEY_STORE_PASSWORD`: keystore password
+
+Without these secrets the release APK is signed with the debug key and is named `...-DEBUGKEY-...`; it cannot be updated over a properly signed release (and vice versa), so never distribute it. `versionCode` follows `GITHUB_RUN_NUMBER`.
+
+The workflow (Gradle wrapper is validated and used) runs Gate 1 (compile, manifest validation, unit tests, lint, debug APK verify), the signed R8 release APK build, Stage 2 Android 14 emulator checks (install, cold launch, background/rotate/lock cycles, process restart, **TDLib native smoke check**, app crash/ANR scan, screenshot + logcat), QA report generation, and optional GitHub Release publishing (`workflow_dispatch` -> `publish_release=true`, release APK only).

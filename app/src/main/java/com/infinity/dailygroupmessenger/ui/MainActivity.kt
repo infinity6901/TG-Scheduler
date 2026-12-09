@@ -1,0 +1,922 @@
+package com.infinity.dailygroupmessenger.ui
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.infinity.dailygroupmessenger.model.AccountConfig
+import com.infinity.dailygroupmessenger.model.AccountState
+import com.infinity.dailygroupmessenger.model.AppConfig
+import com.infinity.dailygroupmessenger.model.LogEntry
+import com.infinity.dailygroupmessenger.scheduler.ScheduleCalculator
+import com.infinity.dailygroupmessenger.tdlib.AuthStep
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+class MainActivity : ComponentActivity() {
+
+    private val vm: MainViewModel by viewModels()
+
+    private val notifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        setContent {
+            DailyMessengerTheme {
+                AppScreen(vm)
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        vm.refresh()
+    }
+}
+
+@Composable
+private fun DailyMessengerTheme(content: @Composable () -> Unit) {
+    val ctx = LocalContext.current
+    val dark = isSystemInDarkTheme()
+    val colors = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && dark -> dynamicDarkColorScheme(ctx)
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !dark -> dynamicLightColorScheme(ctx)
+        dark -> darkColorScheme()
+        else -> lightColorScheme()
+    }
+    MaterialTheme(colorScheme = colors, content = content)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AppScreen(vm: MainViewModel) {
+    val ctx = LocalContext.current
+    val config by vm.config.collectAsState()
+    val states by vm.states.collectAsState()
+    val logs by vm.logs.collectAsState()
+    val loginDialog by vm.loginDialog.collectAsState()
+
+    var tab by rememberSaveable { mutableStateOf(0) }
+    var showAddAccount by rememberSaveable { mutableStateOf(false) }
+    var editingAccountId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deletingAccountId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showImportDialog by rememberSaveable { mutableStateOf(false) }
+    val editingAccount = config.accounts.firstOrNull { it.id == editingAccountId }
+    val deletingAccount = config.accounts.firstOrNull { it.id == deletingAccountId }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Daily Group Messenger") },
+                actions = {
+                    IconButton(onClick = {
+                        val cm = ctx.getSystemService(ClipboardManager::class.java)
+                        cm.setPrimaryClip(ClipData.newPlainText("config.json", vm.exportConfigJson()))
+                        Toast.makeText(ctx, "Config JSON copied (API hashes redacted)", Toast.LENGTH_SHORT).show()
+                    }) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Export JSON")
+                    }
+                    IconButton(onClick = { showImportDialog = true }) {
+                        Icon(Icons.Default.Upload, contentDescription = "Import JSON")
+                    }
+                }
+            )
+        },
+        floatingActionButton = {
+            if (tab == 1) {
+                FloatingActionButton(onClick = { showAddAccount = true }) {
+                    Icon(Icons.Default.Add, contentDescription = "Add Account")
+                }
+            }
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = tab == 0,
+                    onClick = { tab = 0 },
+                    icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
+                    label = { Text("Schedule") }
+                )
+                NavigationBarItem(
+                    selected = tab == 1,
+                    onClick = { tab = 1 },
+                    icon = { Icon(Icons.Default.Group, contentDescription = null) },
+                    label = { Text("Accounts") }
+                )
+                NavigationBarItem(
+                    selected = tab == 2,
+                    onClick = { tab = 2; vm.refresh() },
+                    icon = { Icon(Icons.Default.History, contentDescription = null) },
+                    label = { Text("Logs") }
+                )
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            when (tab) {
+                0 -> ScheduleTab(config, states, vm)
+                1 -> AccountsTab(
+                    config = config,
+                    states = states,
+                    onToggle = { id, en -> vm.toggleAccount(id, en) },
+                    onLogin = { vm.startLogin(it) },
+                    onEdit = { editingAccountId = it.id },
+                    onRunNow = { vm.runNow(it) },
+                    onDeleteRequest = { deletingAccountId = it.id }
+                )
+                2 -> LogsTab(logs, onClear = { vm.clearLogs() }, onRefresh = { vm.refresh() })
+            }
+        }
+    }
+
+    if (showAddAccount) {
+        var name by rememberSaveable { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddAccount = false },
+            title = { Text("Add Telegram Account") },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Label (e.g. Main, Alt 1)") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    vm.addAccount(name)
+                    showAddAccount = false
+                }) { Text("Add") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddAccount = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    editingAccount?.let { acc ->
+        EditAccountDialog(
+            account = acc,
+            onSave = { updated ->
+                vm.updateAccount(updated)
+                editingAccountId = null
+            },
+            onDismiss = { editingAccountId = null }
+        )
+    }
+
+    deletingAccount?.let { acc ->
+        AlertDialog(
+            onDismissRequest = { deletingAccountId = null },
+            title = { Text("Delete ${acc.name}?") },
+            text = {
+                Text(
+                    "This logs ${acc.name} out of Telegram (the device disappears from the account's active sessions), " +
+                        "deletes the saved session and cancels its scheduled alarms."
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        vm.deleteAccount(acc.id)
+                        deletingAccountId = null
+                    }
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingAccountId = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showImportDialog) {
+        var rawJson by rememberSaveable { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            title = { Text("Import Config JSON") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Replaces the current configuration. Accounts missing from the JSON are removed; " +
+                            "API hashes left blank keep their current values; imported accounts must log in again.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = rawJson,
+                        onValueChange = { rawJson = it },
+                        label = { Text("Paste exported JSON") },
+                        minLines = 5,
+                        maxLines = 8
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val ok = vm.importConfigJson(rawJson)
+                    Toast.makeText(
+                        ctx,
+                        if (ok) "Config imported & rescheduled" else "Invalid JSON",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    if (ok) showImportDialog = false
+                }) { Text("Import") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    loginDialog?.let { dlg ->
+        LoginDialog(
+            state = dlg,
+            onSubmitPhone = { vm.submitPhone(it) },
+            onSubmitCode = { vm.submitCode(it) },
+            onSubmitPassword = { vm.submitPassword(it) },
+            onDismiss = { vm.closeLoginDialog() }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ScheduleTab(
+    config: AppConfig,
+    states: Map<String, AccountState>,
+    vm: MainViewModel
+) {
+    val ctx = LocalContext.current
+    val exactOk by vm.exactAlarmsGranted.collectAsState()
+    val batteryOk by vm.batteryUnrestricted.collectAsState()
+
+    var apiId by rememberSaveable(config.defaultApiId) {
+        mutableStateOf(if (config.defaultApiId == 0) "" else config.defaultApiId.toString())
+    }
+    var apiHash by rememberSaveable(config.defaultApiHash) { mutableStateOf(config.defaultApiHash) }
+    var windowStart by rememberSaveable(config.windowStart) { mutableStateOf(config.windowStart) }
+    var windowEnd by rememberSaveable(config.windowEnd) { mutableStateOf(config.windowEnd) }
+    var message by rememberSaveable(config.message) { mutableStateOf(config.message) }
+    var groups by rememberSaveable(config.groups) { mutableStateOf(config.groups.joinToString("\n")) }
+    var shuffleGroups by rememberSaveable(config.shuffleGroups) { mutableStateOf(config.shuffleGroups) }
+    var minDelay by rememberSaveable(config.minDelayBetweenGroupsSec) { mutableStateOf(config.minDelayBetweenGroupsSec.toString()) }
+    var maxDelay by rememberSaveable(config.maxDelayBetweenGroupsSec) { mutableStateOf(config.maxDelayBetweenGroupsSec.toString()) }
+
+    val activeCount = config.accounts.count { it.enabled && it.authorized }
+    val fmt = remember { DateTimeFormatter.ofPattern("MMM dd, HH:mm:ss") }
+    val nextGlobal = states.values.mapNotNull { it.plannedEpochMs }.minOrNull()?.let {
+        Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(fmt)
+    } ?: "None"
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        ElevatedCard(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = if (config.paused) {
+                    MaterialTheme.colorScheme.surfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer
+                }
+            )
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (config.paused) "Scheduler Paused" else "Scheduler Active",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "$activeCount/${config.accounts.size} ready • Next: $nextGlobal",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(checked = !config.paused, onCheckedChange = { vm.setPaused(!it) })
+                }
+
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AssistChip(
+                        onClick = {
+                            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                data = Uri.parse("package:${ctx.packageName}")
+                            }
+                            runCatching { ctx.startActivity(intent) }
+                        },
+                        label = { Text(if (batteryOk) "Battery OK" else "Fix Battery") },
+                        leadingIcon = {
+                            Icon(
+                                if (batteryOk) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        AssistChip(
+                            onClick = {
+                                val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                    data = Uri.parse("package:${ctx.packageName}")
+                                }
+                                runCatching { ctx.startActivity(intent) }
+                            },
+                            label = { Text(if (exactOk) "Exact Alarms OK" else "Allow Exact Alarms") },
+                            leadingIcon = {
+                                Icon(
+                                    if (exactOk) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Telegram API & Daily Window", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = apiId,
+                        onValueChange = { apiId = it.filter(Char::isDigit) },
+                        label = { Text("API ID") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = apiHash,
+                        onValueChange = { apiHash = it },
+                        label = { Text("API Hash") },
+                        modifier = Modifier.weight(1.4f),
+                        singleLine = true
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = windowStart,
+                        onValueChange = { windowStart = it },
+                        label = { Text("Start (HH:MM)") },
+                        isError = !ScheduleCalculator.isValidTime(windowStart),
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = windowEnd,
+                        onValueChange = { windowEnd = it },
+                        label = { Text("End (HH:MM)") },
+                        isError = !ScheduleCalculator.isValidTime(windowEnd),
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = minDelay,
+                        onValueChange = { minDelay = it.filter(Char::isDigit) },
+                        label = { Text("Min delay (s)") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = maxDelay,
+                        onValueChange = { maxDelay = it.filter(Char::isDigit) },
+                        label = { Text("Max delay (s)") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("Shuffle group order each run", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = shuffleGroups, onCheckedChange = { shuffleGroups = it })
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Default Message & Groups", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(
+                    value = message,
+                    onValueChange = { message = it },
+                    label = { Text("Message (supports {date}, {day})") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3
+                )
+                OutlinedTextField(
+                    value = groups,
+                    onValueChange = { groups = it },
+                    label = { Text("Groups (one @username or -100... ID per line)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 4
+                )
+            }
+        }
+
+        Button(
+            modifier = Modifier.fillMaxWidth(),
+            enabled = ScheduleCalculator.isValidTime(windowStart) && ScheduleCalculator.isValidTime(windowEnd),
+            onClick = {
+                vm.saveSettingsAndReschedule(
+                    apiId = apiId.toIntOrNull() ?: 0,
+                    apiHash = apiHash,
+                    windowStart = windowStart,
+                    windowEnd = windowEnd,
+                    message = message,
+                    groupsText = groups,
+                    shuffleGroups = shuffleGroups,
+                    minDelaySec = minDelay.toIntOrNull() ?: 3,
+                    maxDelaySec = maxDelay.toIntOrNull() ?: 8
+                )
+                Toast.makeText(ctx, "Saved & randomized schedules", Toast.LENGTH_SHORT).show()
+            }
+        ) {
+            Text("Save & Randomize Schedule")
+        }
+
+        if (config.accounts.isNotEmpty()) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Upcoming Per-Account Runs", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    config.accounts.forEach { acc ->
+                        val nextText = states[acc.id]?.plannedEpochMs?.let {
+                            Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(fmt)
+                        } ?: if (config.paused) "Paused" else "Not scheduled"
+                        Text("• ${acc.name}: $nextText", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountsTab(
+    config: AppConfig,
+    states: Map<String, AccountState>,
+    onToggle: (String, Boolean) -> Unit,
+    onLogin: (AccountConfig) -> Unit,
+    onEdit: (AccountConfig) -> Unit,
+    onRunNow: (String) -> Unit,
+    onDeleteRequest: (AccountConfig) -> Unit
+) {
+    if (config.accounts.isEmpty()) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("No accounts added yet", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(6.dp))
+            Text("Tap + to add your first Telegram account.", style = MaterialTheme.typography.bodySmall)
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        items(config.accounts, key = { it.id }) { acc ->
+            AccountCard(
+                acc = acc,
+                state = states[acc.id],
+                onToggle = { onToggle(acc.id, it) },
+                onLogin = { onLogin(acc) },
+                onEdit = { onEdit(acc) },
+                onRunNow = { onRunNow(acc.id) },
+                onDelete = { onDeleteRequest(acc) }
+            )
+        }
+        item { Spacer(modifier = Modifier.height(72.dp)) }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AccountCard(
+    acc: AccountConfig,
+    state: AccountState?,
+    onToggle: (Boolean) -> Unit,
+    onLogin: () -> Unit,
+    onEdit: () -> Unit,
+    onRunNow: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val fmt = remember { DateTimeFormatter.ofPattern("MMM dd, HH:mm:ss") }
+    val nextRun = state?.plannedEpochMs?.let {
+        Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(fmt)
+    } ?: "—"
+
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(acc.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (acc.authorized) "Ready • ${acc.displayUser}" else "Not logged in",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (acc.authorized) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                    )
+                }
+                Switch(checked = acc.enabled, onCheckedChange = onToggle)
+            }
+
+            val badges = buildList {
+                if (!acc.windowStartOverride.isNullOrBlank() || !acc.windowEndOverride.isNullOrBlank()) add("Custom Window")
+                if (!acc.messageOverride.isNullOrBlank()) add("Custom Message")
+                if (!acc.groupsOverride.isNullOrEmpty()) add("${acc.groupsOverride.size} Custom Groups")
+                if (acc.apiId != 0) add("Custom API")
+                if (acc.shuffleGroupsOverride != null) add(if (acc.shuffleGroupsOverride) "Shuffle On" else "Shuffle Off")
+            }
+            if (badges.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    badges.forEach { b ->
+                        Text(
+                            "[$b]",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                }
+            }
+
+            Text("Next run: $nextRun", style = MaterialTheme.typography.bodySmall)
+            if (state?.lastSentDay != null) {
+                Text(
+                    "Last (${state.lastSentDay}): ${state.lastSentOk} sent, ${state.lastSentFailed} failed",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = onLogin) {
+                    Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.size(4.dp))
+                    Text(if (acc.authorized) "Re-login" else "Login")
+                }
+                if (acc.authorized) {
+                    OutlinedButton(onClick = onRunNow) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("Run")
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                IconButton(onClick = onEdit) {
+                    Icon(Icons.Default.Edit, contentDescription = "Edit Overrides")
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.Delete, contentDescription = "Delete Account")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditAccountDialog(
+    account: AccountConfig,
+    onSave: (AccountConfig) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by rememberSaveable(account.id) { mutableStateOf(account.name) }
+    var apiId by rememberSaveable(account.id) { mutableStateOf(if (account.apiId == 0) "" else account.apiId.toString()) }
+    var apiHash by rememberSaveable(account.id) { mutableStateOf(account.apiHash) }
+    var winStart by rememberSaveable(account.id) { mutableStateOf(account.windowStartOverride ?: "") }
+    var winEnd by rememberSaveable(account.id) { mutableStateOf(account.windowEndOverride ?: "") }
+    var msg by rememberSaveable(account.id) { mutableStateOf(account.messageOverride ?: "") }
+    var groups by rememberSaveable(account.id) { mutableStateOf(account.groupsOverride?.joinToString("\n") ?: "") }
+    // 0 = inherit global setting, 1 = always shuffle, 2 = never shuffle
+    var shuffleMode by rememberSaveable(account.id) {
+        mutableStateOf(
+            when (account.shuffleGroupsOverride) {
+                null -> 0
+                true -> 1
+                false -> 2
+            }
+        )
+    }
+
+    val startInvalid = winStart.isNotBlank() && !ScheduleCalculator.isValidTime(winStart)
+    val endInvalid = winEnd.isNotBlank() && !ScheduleCalculator.isValidTime(winEnd)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit: ${account.name}") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Leave override fields blank to inherit global settings.", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Account Name") }, singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = apiId,
+                        onValueChange = { apiId = it.filter(Char::isDigit) },
+                        label = { Text("API ID") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = apiHash,
+                        onValueChange = { apiHash = it },
+                        label = { Text("API Hash") },
+                        modifier = Modifier.weight(1.3f),
+                        singleLine = true
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = winStart,
+                        onValueChange = { winStart = it },
+                        label = { Text("Start HH:MM") },
+                        isError = startInvalid,
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = winEnd,
+                        onValueChange = { winEnd = it },
+                        label = { Text("End HH:MM") },
+                        isError = endInvalid,
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                }
+                OutlinedTextField(
+                    value = msg,
+                    onValueChange = { msg = it },
+                    label = { Text("Custom Message Override") },
+                    minLines = 2
+                )
+                OutlinedTextField(
+                    value = groups,
+                    onValueChange = { groups = it },
+                    label = { Text("Custom Groups Override (1/line)") },
+                    minLines = 3
+                )
+                Text("Group order", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Inherit", "Shuffle", "Keep order").forEachIndexed { index, label ->
+                        FilterChip(
+                            selected = shuffleMode == index,
+                            onClick = { shuffleMode = index },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !startInvalid && !endInvalid,
+                onClick = {
+                    val parsedGroups = groups.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                    onSave(
+                        account.copy(
+                            name = name.trim().ifEmpty { account.name },
+                            apiId = apiId.toIntOrNull() ?: 0,
+                            apiHash = apiHash.trim(),
+                            windowStartOverride = winStart.trim().ifEmpty { null },
+                            windowEndOverride = winEnd.trim().ifEmpty { null },
+                            messageOverride = msg.ifBlank { null },
+                            groupsOverride = parsedGroups.ifEmpty { null },
+                            shuffleGroupsOverride = when (shuffleMode) {
+                                1 -> true
+                                2 -> false
+                                else -> null
+                            }
+                        )
+                    )
+                }
+            ) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun LogsTab(
+    logs: List<LogEntry>,
+    onClear: () -> Unit,
+    onRefresh: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val fmt = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm:ss") }
+    var filter by remember { mutableStateOf("ALL") }
+    val filtered = remember(logs, filter) {
+        if (filter == "ALL") logs else logs.filter { it.level.equals(filter, ignoreCase = true) }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf("ALL", "INFO", "WARN", "ERROR").forEach { lvl ->
+                FilterChip(
+                    selected = filter == lvl,
+                    onClick = { filter = lvl },
+                    label = { Text(lvl) }
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = onRefresh, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.size(4.dp))
+                Text("Refresh")
+            }
+            OutlinedButton(
+                onClick = {
+                    val text = filtered.joinToString("\n") { e ->
+                        val ts = Instant.ofEpochMilli(e.timestampMs).atZone(ZoneId.systemDefault()).format(fmt)
+                        "[$ts] [${e.level}] [${e.accountName}] ${e.text}"
+                    }
+                    ctx.getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText("logs", text))
+                    Toast.makeText(ctx, "Logs copied", Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("Copy") }
+            OutlinedButton(onClick = onClear, modifier = Modifier.weight(1f)) { Text("Clear") }
+        }
+
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(filtered) { entry ->
+                val ts = Instant.ofEpochMilli(entry.timestampMs).atZone(ZoneId.systemDefault()).format(fmt)
+                val color = when (entry.level) {
+                    "ERROR" -> MaterialTheme.colorScheme.error
+                    "WARN" -> MaterialTheme.colorScheme.tertiary
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
+                Text(
+                    "[$ts] [${entry.level}] [${entry.accountName}] ${entry.text}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = color
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoginDialog(
+    state: LoginDialogState,
+    onSubmitPhone: (String) -> Unit,
+    onSubmitCode: (String) -> Unit,
+    onSubmitPassword: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var input by remember(state.step) { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Login: ${state.account.name}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (val s = state.step) {
+                    AuthStep.Idle, AuthStep.Connecting -> {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                            Text("Connecting to Telegram...")
+                        }
+                    }
+                    AuthStep.NeedPhone -> {
+                        Text("Enter phone number with country code (e.g. +91...):")
+                        OutlinedTextField(value = input, onValueChange = { input = it }, singleLine = true)
+                    }
+                    AuthStep.NeedCode -> {
+                        Text("Enter the verification code sent by Telegram:")
+                        OutlinedTextField(value = input, onValueChange = { input = it }, singleLine = true)
+                    }
+                    is AuthStep.NeedPassword -> {
+                        Text("Enter 2FA password${if (s.hint.isNotBlank()) " (hint: ${s.hint})" else ""}:")
+                        OutlinedTextField(
+                            value = input,
+                            onValueChange = { input = it },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true
+                        )
+                    }
+                    is AuthStep.Ready -> Text("Logged in as ${s.displayName}")
+                    is AuthStep.Error -> Text("Error: ${s.message}", color = MaterialTheme.colorScheme.error)
+                }
+                state.errorText?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            when (state.step) {
+                AuthStep.NeedPhone -> Button(onClick = { onSubmitPhone(input) }) { Text("Send Code") }
+                AuthStep.NeedCode -> Button(onClick = { onSubmitCode(input) }) { Text("Verify") }
+                is AuthStep.NeedPassword -> Button(onClick = { onSubmitPassword(input) }) { Text("Submit") }
+                else -> {}
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}

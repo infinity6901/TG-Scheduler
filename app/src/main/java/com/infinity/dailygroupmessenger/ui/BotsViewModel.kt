@@ -11,6 +11,7 @@ import com.infinity.dailygroupmessenger.bot.model.BotLogLine
 import com.infinity.dailygroupmessenger.bot.model.BotRunState
 import com.infinity.dailygroupmessenger.bot.nativeengine.TelegramBotApiClient
 import com.infinity.dailygroupmessenger.bot.runtime.BotManager
+import com.infinity.dailygroupmessenger.bot.runtime.TokenScrubber
 import com.infinity.dailygroupmessenger.bot.service.BotHostService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -113,7 +114,7 @@ class BotsViewModel(application: Application) : AndroidViewModel(application) {
                 val handle = me.username?.let { "@$it" } ?: me.firstName ?: me.id.toString()
                 TokenTestResult(true, "OK · $handle")
             } catch (e: Exception) {
-                TokenTestResult(false, e.message ?: e.javaClass.simpleName)
+                TokenTestResult(false, TokenScrubber.scrub(e.message ?: e.javaClass.simpleName))
             }
         }
     }

@@ -85,10 +85,10 @@ object BotManager {
         previous?.cancel()
         runners[bot.id] = runner
         _runningCount.value = runners.size
-        _states.value = _states.value + (bot.id to runner.status.value)
+        _states.value = _states.value + (bot.id to runner.status.value.scrubbed())
         stateJobs[bot.id] = managerScope.launch {
             runner.status.collect { state ->
-                _states.value = _states.value + (bot.id to state)
+                _states.value = _states.value + (bot.id to state.scrubbed())
             }
         }
         restartCounts.remove(bot.id)
@@ -192,3 +192,8 @@ object BotManager {
         return "${_runningCount.value} bot(s) · $running running"
     }
 }
+
+private fun BotRunState.scrubbed(): BotRunState = copy(
+    lastError = lastError?.let(TokenScrubber::scrub),
+    lastLogLine = lastLogLine?.let(TokenScrubber::scrub)
+)

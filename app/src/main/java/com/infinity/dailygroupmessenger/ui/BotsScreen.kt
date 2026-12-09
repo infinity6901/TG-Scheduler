@@ -96,6 +96,8 @@ fun BotsScreen(
     vm: BotsViewModel,
     batteryOk: Boolean,
     onFixBattery: () -> Unit,
+    notificationsOk: Boolean,
+    onFixNotifications: () -> Unit,
     addRequested: Boolean,
     onAddHandled: () -> Unit
 ) {
@@ -108,6 +110,16 @@ fun BotsScreen(
     var editorIsNew by remember { mutableStateOf(false) }
     var deletingBot by remember { mutableStateOf<BotConfig?>(null) }
     var logBot by remember { mutableStateOf<BotConfig?>(null) }
+
+    // Recompute uptime every second while this screen is visible.
+    var uptimeTick by remember { mutableStateOf(0L) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(1_000L)
+            uptimeTick += 1
+        }
+    }
+    val nowMs = remember(uptimeTick) { System.currentTimeMillis() }
 
     LaunchedEffect(addRequested) {
         if (addRequested) {
@@ -160,6 +172,22 @@ fun BotsScreen(
                             )
                         )
                     }
+                    if (!notificationsOk) {
+                        AssistChip(
+                            onClick = onFixNotifications,
+                            label = { Text("Notifications disabled — tap to enable") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.Warning,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                labelColor = MaterialTheme.colorScheme.error
+                            )
+                        )
+                    }
                     if (bots.isEmpty()) {
                         Text(
                             "No bots yet. Tap + to import a Python script or create a built-in Kotlin bot.",
@@ -178,7 +206,7 @@ fun BotsScreen(
             BotCard(
                 bot = bot,
                 status = state?.status ?: BotStatus.STOPPED,
-                uptimeMs = state?.startedAtEpochMs?.let { System.currentTimeMillis() - it },
+                uptimeMs = state?.startedAtEpochMs?.let { nowMs - it },
                 lastLogLine = state?.lastLogLine,
                 lastError = state?.lastError,
                 running = running,
@@ -516,7 +544,9 @@ private fun BotEditorDialog(
                     if (bot.engine == BotEngineType.PYTHON_SCRIPT) {
                         item {
                             Text(
-                                "Stdlib-only Python 3.13 scripts. Use os.getenv('BOT_DATA_DIR') for SQLite/state files.",
+                                "Stdlib-only Python 3.13 scripts. Use os.getenv('BOT_DATA_DIR') for " +
+                                    "SQLite/state files. print()/logging appear in the log console; " +
+                                    "call bot_runtime.should_stop() in long loops for a clean stop.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -918,8 +948,9 @@ private fun BotLogDialog(vm: BotsViewModel, bot: BotConfig, onDismiss: () -> Uni
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = FontFamily.Monospace,
                                 color = when (line.level) {
-                                    "ERROR" -> MaterialTheme.colorScheme.error
+                                    "ERROR", "STDERR" -> MaterialTheme.colorScheme.error
                                     "WARN" -> MaterialTheme.colorScheme.tertiary
+                                    "STDOUT" -> MaterialTheme.colorScheme.onSurfaceVariant
                                     else -> MaterialTheme.colorScheme.onSurface
                                 }
                             )

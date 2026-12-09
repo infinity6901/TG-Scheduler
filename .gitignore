@@ -17,3 +17,7 @@ keystore.properties
 .idea/
 *.iml
 .DS_Store
+
+# Python artifacts (Chaquopy source set)
+__pycache__/
+*.pyc

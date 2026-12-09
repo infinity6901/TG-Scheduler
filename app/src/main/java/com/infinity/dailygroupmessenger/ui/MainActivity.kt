@@ -86,6 +86,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import com.infinity.dailygroupmessenger.model.AccountConfig
 import com.infinity.dailygroupmessenger.model.AccountState
 import com.infinity.dailygroupmessenger.model.AppConfig
@@ -147,6 +148,7 @@ private fun AppScreen(vm: MainViewModel, botsVm: BotsViewModel) {
     val logs by vm.logs.collectAsState()
     val loginDialog by vm.loginDialog.collectAsState()
     val batteryOk by vm.batteryUnrestricted.collectAsState()
+    val notificationsOk = NotificationManagerCompat.from(ctx).areNotificationsEnabled()
 
     var tab by rememberSaveable { mutableStateOf(2) }
     var showAddAccount by rememberSaveable { mutableStateOf(false) }
@@ -235,6 +237,13 @@ private fun AppScreen(vm: MainViewModel, botsVm: BotsViewModel) {
                     onFixBattery = {
                         val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                             data = Uri.parse("package:${ctx.packageName}")
+                        }
+                        runCatching { ctx.startActivity(intent) }
+                    },
+                    notificationsOk = notificationsOk,
+                    onFixNotifications = {
+                        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
                         }
                         runCatching { ctx.startActivity(intent) }
                     },

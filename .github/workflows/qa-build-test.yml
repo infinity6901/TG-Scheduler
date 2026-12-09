@@ -136,6 +136,11 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Set up Python 3.13 (Chaquopy buildPython)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@v4
 
@@ -313,6 +318,11 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+
+      - name: Set up Python 3.13 (Chaquopy buildPython)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
 
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@v4

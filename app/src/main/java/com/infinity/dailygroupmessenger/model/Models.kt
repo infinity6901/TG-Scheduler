@@ -25,7 +25,8 @@ data class AppConfig(
          * (e.g. a dedicated `.env` per bot: DAILY_BOT_MESSAGE, DAILY_BOT_GROUPS, DAILY_BOT_WINDOW_START/END,
          * DAILY_BOT_API_ID, DAILY_BOT_API_HASH, DAILY_BOT_PAUSED, DAILY_BOT_SHUFFLE_GROUPS,
          * DAILY_BOT_MIN/MAX_DELAY_BETWEEN_GROUPS_SEC). A fresh install with no saved config runs the bot
-         * defined by the current build's environment, so one APK build per bot = one fully configured bot.
+         * defined by the current build's environment. Bot API tokens are entered at runtime and never
+         * embedded in the APK.
          */
         fun fromBotEnv(): AppConfig = AppConfig(
             paused = BuildConfig.DAILY_BOT_PAUSED,
@@ -41,7 +42,7 @@ data class AppConfig(
             bots = listOf(
                 BotConfig(
                     name = "Daily Bot",
-                    token = BuildConfig.DAILY_BOT_TOKEN,
+                    token = "",
                     chatIds = BuildConfig.DAILY_BOT_GROUPS.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toList(),
                     message = BuildConfig.DAILY_BOT_MESSAGE,
                     windowStart = BuildConfig.DAILY_BOT_WINDOW_START,

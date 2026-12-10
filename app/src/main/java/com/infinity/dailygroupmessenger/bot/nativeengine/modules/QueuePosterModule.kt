@@ -84,9 +84,11 @@ class QueuePosterModule(
     private val targetChatId: String get() = overrides.channel ?: config.targetChatId
 
     private val fixedMinutes: Int
-        get() = (overrides.intervalMinutes
-            ?: config.intervalMinutes.takeIf { it > 0 }
-            ?: (config.intervalHours * 60)).coerceIn(1, 1440)
+        get() {
+            val saved = overrides.intervalMinutes
+            val configured = if (config.intervalMinutes > 0) config.intervalMinutes else config.intervalHours * 60
+            return (saved ?: configured).coerceIn(1, 1440)
+        }
 
     private val randomMin: Int get() = overrides.randomMinMinutes ?: config.randomMinMinutes
     private val randomMax: Int get() = overrides.randomMaxMinutes ?: config.randomMaxMinutes
@@ -407,38 +409,64 @@ class QueuePosterModule(
         }
         val batch = queue.takeNext(count, config.shuffleQueue)
         if (batch.isEmpty()) return 0
-        var sent = 0
         val (mediaPosts, legacyPosts) = batch.partition { it.media.isNotEmpty() }
+        return flushMedia(client, target, mediaPosts, log) + flushLegacy(client, target, legacyPosts, log)
+    }
 
-        for ((index, post) in mediaPosts.withIndex()) {
+    private suspend fun flushMedia(
+        client: TelegramBotApiClient,
+        target: String,
+        posts: List<QueuedPost>,
+        log: (String, String) -> Unit
+    ): Int {
+        var sent = 0
+        for ((index, post) in posts.withIndex()) {
             if (publishMedia(client, target, post, log)) sent += 1
-            if (index < mediaPosts.size - 1) kotlinx.coroutines.delay(2_000L)
+            if (index < posts.size - 1) kotlinx.coroutines.delay(2_000L)
         }
+        return sent
+    }
 
-        legacyPosts.groupBy { it.fromChatId to it.mediaGroupId }.forEach { (key, posts) ->
-            val (fromChatId, mediaGroupId) = key
-            val ok = try {
-                if (mediaGroupId != null && posts.size > 1) {
-                    client.copyMessages(target, fromChatId, posts.map { it.messageId })
-                } else {
-                    posts.forEach { client.copyMessage(target, fromChatId, it.messageId) }
-                }
-                true
-            } catch (e: CancellationException) {
-                posts.forEach { queue.release(it) }
-                throw e
-            } catch (e: Exception) {
-                log("ERROR", "Flush failed for $fromChatId (kept in the queue): ${e.message}")
-                posts.forEach { queue.release(it) }
-                false
-            }
-            if (ok) {
-                sent += posts.size
-                posts.forEach { _ -> queue.markPosted() }
-                log("INFO", "Flushed ${posts.size} post(s) from $fromChatId to $target.")
+    private suspend fun flushLegacy(
+        client: TelegramBotApiClient,
+        target: String,
+        posts: List<QueuedPost>,
+        log: (String, String) -> Unit
+    ): Int {
+        var sent = 0
+        for ((key, group) in posts.groupBy { it.fromChatId to it.mediaGroupId }) {
+            if (copyGroup(client, target, key.first, key.second, group, log)) {
+                sent += group.size
+                repeat(group.size) { queue.markPosted() }
+                log("INFO", "Flushed ${group.size} post(s) from ${key.first} to $target.")
             }
         }
         return sent
+    }
+
+    private suspend fun copyGroup(
+        client: TelegramBotApiClient,
+        target: String,
+        fromChatId: String,
+        mediaGroupId: String?,
+        posts: List<QueuedPost>,
+        log: (String, String) -> Unit
+    ): Boolean {
+        try {
+            if (mediaGroupId != null && posts.size > 1) {
+                client.copyMessages(target, fromChatId, posts.map { it.messageId })
+            } else {
+                posts.forEach { client.copyMessage(target, fromChatId, it.messageId) }
+            }
+            return true
+        } catch (e: CancellationException) {
+            posts.forEach { queue.release(it) }
+            throw e
+        } catch (e: Exception) {
+            log("ERROR", "Flush failed for $fromChatId (kept in the queue): ${e.message}")
+            posts.forEach { queue.release(it) }
+            return false
+        }
     }
 
     private suspend fun publishMedia(

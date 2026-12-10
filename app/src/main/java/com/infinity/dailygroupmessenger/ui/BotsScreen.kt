@@ -822,6 +822,57 @@ private fun BotEditorDialog(
                                     }
                                 }
                                 item {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        IntField(
+                                            value = queueCfg.intervalMinutes,
+                                            label = "Every (min, 0 = hours)",
+                                            modifier = Modifier.weight(1f),
+                                            onValue = { queueCfg = queueCfg.copy(intervalMinutes = it.coerceIn(0, 1440)) }
+                                        )
+                                        IntField(
+                                            value = queueCfg.randomMinMinutes,
+                                            label = "Random min (min)",
+                                            modifier = Modifier.weight(1f),
+                                            onValue = { queueCfg = queueCfg.copy(randomMinMinutes = it.coerceIn(0, 1440)) }
+                                        )
+                                        IntField(
+                                            value = queueCfg.randomMaxMinutes,
+                                            label = "Random max (min)",
+                                            modifier = Modifier.weight(1f),
+                                            onValue = { queueCfg = queueCfg.copy(randomMaxMinutes = it.coerceIn(0, 1440)) }
+                                        )
+                                    }
+                                }
+                                item {
+                                    OutlinedTextField(
+                                        value = queueCfg.quietHours,
+                                        onValueChange = { queueCfg = queueCfg.copy(quietHours = it.trim()) },
+                                        label = { Text("Quiet hours HH:MM-HH:MM (blank = hours above, none = off)") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                item {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        listOf("tags", "full", "none").forEach { mode ->
+                                            FilterChip(
+                                                selected = queueCfg.captionMode == mode,
+                                                onClick = { queueCfg = queueCfg.copy(captionMode = mode) },
+                                                label = { Text("Caption: $mode") }
+                                            )
+                                        }
+                                    }
+                                }
+                                item {
+                                    OutlinedTextField(
+                                        value = queueCfg.extraHashtags,
+                                        onValueChange = { queueCfg = queueCfg.copy(extraHashtags = it) },
+                                        label = { Text("Extra hashtags added to every post") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                item {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("Shuffle queue order", modifier = Modifier.weight(1f))
                                         Switch(

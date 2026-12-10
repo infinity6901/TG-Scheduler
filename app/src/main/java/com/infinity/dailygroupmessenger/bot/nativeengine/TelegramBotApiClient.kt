@@ -160,6 +160,17 @@ class TelegramBotApiClient(
         return call("sendPhoto", payload).jsonObject
     }
 
+    /** Calls any Bot API method with a JSON payload (used for methods without a dedicated wrapper). */
+    suspend fun api(method: String, payload: JsonObject): JsonElement = call(method, payload)
+
+    suspend fun getChatMember(chatId: String, userId: Long): JsonObject {
+        val payload = buildJsonObject {
+            put("chat_id", chatId)
+            put("user_id", userId)
+        }
+        return call("getChatMember", payload).jsonObject
+    }
+
     /**
      * Calls a Bot API method. On HTTP 429 every method except `getUpdates` waits out `retry_after`
      * and retries (a few times), so a burst of sends/approvals is slowed down instead of dropped.

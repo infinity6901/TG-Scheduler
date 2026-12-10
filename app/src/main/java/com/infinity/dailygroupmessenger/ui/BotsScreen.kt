@@ -241,6 +241,7 @@ fun BotsScreen(
                 bot = bot,
                 status = state?.status ?: BotStatus.STOPPED,
                 uptimeMs = state?.startedAtEpochMs?.let { nowMs - it },
+                restarts = state?.restarts ?: 0,
                 lastLogLine = state?.lastLogLine,
                 lastError = state?.lastError,
                 running = running,
@@ -342,6 +343,7 @@ private fun BotCard(
     bot: BotConfig,
     status: String,
     uptimeMs: Long?,
+    restarts: Int,
     lastLogLine: String?,
     lastError: String?,
     running: Boolean,
@@ -376,6 +378,13 @@ private fun BotCard(
                 StatusPill(status)
                 uptimeMs?.let {
                     Text(formatUptime(it), style = MaterialTheme.typography.bodySmall)
+                }
+                if (restarts > 0) {
+                    Text(
+                        "$restarts auto-restart${if (restarts == 1) "" else "s"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary
+                    )
                 }
                 if (!bot.enabled) {
                     Text("disabled", style = MaterialTheme.typography.bodySmall)
@@ -1151,6 +1160,19 @@ private fun BotLogDialog(vm: BotsViewModel, bot: BotConfig, onDismiss: () -> Uni
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { vm.clearLogs(bot.id) }) { Text("Clear") }
+                OutlinedButton(onClick = {
+                    val saved = vm.logFileText(bot.id)
+                    val body = saved.ifBlank { logs.joinToString("\n") { "${it.level} ${it.text}" } }
+                    if (body.isBlank()) {
+                        Toast.makeText(ctx, "No log to share yet", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+                            .setType("text/plain")
+                            .putExtra(android.content.Intent.EXTRA_SUBJECT, "${bot.name.ifBlank { "Bot" }} log")
+                            .putExtra(android.content.Intent.EXTRA_TEXT, body.takeLast(200_000))
+                        ctx.startActivity(android.content.Intent.createChooser(send, "Share log").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                }) { Text("Share") }
                 OutlinedButton(onClick = {
                     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     val text = logs.joinToString("\n") { "${it.level} ${it.text}" }

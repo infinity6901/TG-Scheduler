@@ -56,7 +56,9 @@ data class BotRunState(
     val lastError: String? = null,
     val lastLogLine: String? = null,
     /** True when retrying cannot help (bad token, 409 conflict, ...): the manager must not auto-restart. */
-    val fatal: Boolean = false
+    val fatal: Boolean = false,
+    /** Automatic restarts since the bot was last started by hand. */
+    val restarts: Int = 0
 )
 
 @Serializable

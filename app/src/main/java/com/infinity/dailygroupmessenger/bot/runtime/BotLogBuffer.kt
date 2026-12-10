@@ -11,6 +11,10 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class BotLogBuffer {
 
+    /** When set, every line is also appended to a rotating per-bot file (see [BotLogFile]). */
+    @Volatile
+    var file: BotLogFile? = null
+
     private val buffers = ConcurrentHashMap<String, MutableStateFlow<List<BotLogLine>>>()
 
     fun stream(botId: String): StateFlow<List<BotLogLine>> =
@@ -22,6 +26,7 @@ class BotLogBuffer {
         synchronized(flow) {
             flow.value = (flow.value + line).takeLast(MAX_LINES)
         }
+        file?.append(botId, level, line.text, line.timestampMs)
     }
 
     fun clear(botId: String) {

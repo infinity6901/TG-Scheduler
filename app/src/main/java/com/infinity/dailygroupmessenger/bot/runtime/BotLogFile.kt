@@ -4,6 +4,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.nio.file.Files
 
 /**
  * Appends bot log lines to `<dir>/<botId>.log` and rotates it at [maxBytes] (the previous file is kept as
@@ -20,8 +21,8 @@ class BotLogFile(private val dir: File, private val maxBytes: Long = DEFAULT_MAX
             val file = fileFor(botId)
             if (file.exists() && file.length() >= maxBytes) {
                 val old = File(dir, file.name + ".1")
-                old.delete()
-                file.renameTo(old)
+                if (old.exists()) Files.delete(old.toPath())
+                Files.move(file.toPath(), old.toPath())
             }
             file.appendText("${format.get()!!.format(Date(timestampMs))} $level ${text.replace('\n', ' ')}\n")
         }
@@ -39,8 +40,9 @@ class BotLogFile(private val dir: File, private val maxBytes: Long = DEFAULT_MAX
     @Synchronized
     fun delete(botId: String) {
         val file = fileFor(botId)
-        file.delete()
-        File(dir, file.name + ".1").delete()
+        if (file.exists()) Files.delete(file.toPath())
+        val rotated = File(dir, file.name + ".1")
+        if (rotated.exists()) Files.delete(rotated.toPath())
     }
 
     private fun fileFor(botId: String) = File(dir, botId.filter { it.isLetterOrDigit() || it == '-' } + ".log")

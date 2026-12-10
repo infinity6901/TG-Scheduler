@@ -1,0 +1,433 @@
+package com.infinity.dailygroupmessenger.bot.forwarder
+
+import android.content.Context
+import com.infinity.dailygroupmessenger.bot.model.BotConfig
+import com.infinity.dailygroupmessenger.bot.model.BotRunState
+import com.infinity.dailygroupmessenger.bot.model.BotStatus
+import com.infinity.dailygroupmessenger.bot.runtime.BotRunner
+import com.infinity.dailygroupmessenger.data.ConfigStore
+import com.infinity.dailygroupmessenger.tdlib.AccountLocks
+import com.infinity.dailygroupmessenger.tdlib.TdAccountSession
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import org.drinkless.tdlib.TdApi
+import java.io.File
+
+/**
+ * Forwards new posts of source channels to a target (usually the queue poster bot) as the user's own
+ * Telegram account, using the same TDLib session as the daily sender. The account can only be open in one
+ * client at a time, so this runner holds the account lock while it runs and steps aside (closing its
+ * client) whenever a login, logout or scheduled send asks for the account via [AccountLocks.requestYield].
+ */
+class AccountForwarderRunner(override val botId: String) : BotRunner {
+
+    override var onTerminated: (() -> Unit)? = null
+
+    private val _status = MutableStateFlow(BotRunState(botId = botId))
+    override val status: StateFlow<BotRunState> = _status.asStateFlow()
+
+    private var scope: CoroutineScope? = null
+    private var job: Job? = null
+    private var log: (String, String) -> Unit = { _, _ -> }
+
+    @Volatile
+    private var stopping = false
+
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    private class Pending(val chatId: Long, var lastMs: Long) {
+        val messages = ArrayList<TdApi.Message>()
+    }
+
+    private class FatalForwarderException(message: String) : Exception(message)
+
+    override suspend fun start(context: Context?, config: BotConfig, workDir: File, onLog: (String, String) -> Unit) {
+        if (scope != null) return
+        log = onLog
+        val ctx = context ?: throw IllegalArgumentException("Android context is required")
+        val cfg = runCatching { json.decodeFromString(ForwarderConfig.serializer(), config.moduleConfigJson) }
+            .getOrElse { throw IllegalArgumentException("Forwarder settings are unreadable: ${it.message}") }
+        require(cfg.accountId.isNotBlank()) { "Choose the account to forward with" }
+        require(cfg.sources.isNotEmpty()) { "Add at least one source channel" }
+        require(cfg.target.isNotBlank()) { "Set the target (e.g. your queue poster bot)" }
+
+        stopping = false
+        _status.value = BotRunState(botId = botId, status = BotStatus.STARTING)
+        val s = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope = s
+        val statePath = File(workDir, "forwarder_state.json").also { it.parentFile?.mkdirs() }
+        job = s.launch { runLoop(ctx.applicationContext, cfg, statePath) }
+    }
+
+    override suspend fun stop(timeoutMs: Long) {
+        stopping = true
+        _status.value = _status.value.copy(status = BotStatus.STOPPING)
+        val j = job
+        j?.cancel()
+        withTimeoutOrNull(timeoutMs.coerceAtLeast(1_000L) + 20_000L) { j?.join() }
+        scope?.coroutineContext?.get(Job)?.cancel()
+        scope = null
+        job = null
+        _status.value = BotRunState(botId = botId, status = BotStatus.STOPPED)
+    }
+
+    override fun onNetworkAvailable() = Unit
+
+    // ---------------------------------------------------------------------------------------------
+
+    private suspend fun runLoop(ctx: Context, cfg: ForwarderConfig, statePath: File) {
+        val mutex = AccountLocks.of(cfg.accountId)
+        val owner = Any()
+        try {
+            while (currentCoroutineContext().isActive) {
+                // Wait for any login / send that has priority, then take the account.
+                if (AccountLocks.isYieldRequested(cfg.accountId) || !mutex.tryLock(owner)) {
+                    _status.value = _status.value.copy(status = BotStatus.RECONNECTING, lastError = null)
+                    delay(2_000L)
+                    continue
+                }
+                try {
+                    runSession(ctx, cfg, statePath)
+                } finally {
+                    if (mutex.holdsLock(owner)) mutex.unlock(owner)
+                }
+                // Session ended because the account was requested elsewhere: wait until it is free again.
+                while (AccountLocks.isYieldRequested(cfg.accountId) && currentCoroutineContext().isActive) delay(1_000L)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FatalForwarderException) {
+            fail(e.message ?: "Forwarder failed", fatal = true)
+        } catch (e: Exception) {
+            fail(e.message ?: e.javaClass.simpleName, fatal = false)
+        }
+    }
+
+    private fun fail(message: String, fatal: Boolean) {
+        log("ERROR", message)
+        _status.value = BotRunState(
+            botId = botId, status = BotStatus.ERROR, lastError = message, lastLogLine = message, fatal = fatal
+        )
+        if (!stopping) onTerminated?.invoke()
+    }
+
+    private suspend fun runSession(ctx: Context, cfg: ForwarderConfig, statePath: File) {
+        val store = ConfigStore(ctx)
+        val appCfg = store.loadConfig()
+        val account = appCfg.accounts.firstOrNull { it.id == cfg.accountId }
+            ?: throw FatalForwarderException("The selected account no longer exists")
+        if (!account.authorized) throw FatalForwarderException("Account \"${account.name}\" is not logged in; log in first")
+        val apiId = if (account.apiId != 0) account.apiId else appCfg.defaultApiId
+        val apiHash = account.apiHash.ifBlank { appCfg.defaultApiHash }
+        if (apiId == 0 || apiHash.isBlank()) throw FatalForwarderException("API ID / API Hash missing for \"${account.name}\"")
+
+        val session = TdAccountSession(
+            baseDir = store.tdlibDirFor(account.id),
+            apiId = apiId,
+            apiHash = apiHash,
+            dbEncryptionKey = store.getOrCreateDbKey(account.id, account.name)
+        )
+        val incoming = Channel<TdApi.Message>(Channel.UNLIMITED)
+        session.updateListener = { obj -> if (obj is TdApi.UpdateNewMessage) incoming.trySend(obj.message) }
+        try {
+            session.start()
+            if (!session.waitUntilReady(60_000L)) {
+                if (session.needsLogin()) throw FatalForwarderException("Telegram session expired; log in again")
+                throw IllegalStateException("Could not connect to Telegram")
+            }
+            // Result ignored on purpose: it reports an error once all chats are already loaded.
+            session.sendRequest(TdApi.LoadChats(TdApi.ChatListMain(), 200))
+
+            val sources = resolveAll(session, cfg.sources)
+            val targetId = resolveChat(session, cfg.target)
+                ?: throw FatalForwarderException("Could not find the target ${cfg.target}")
+            if (sources.isEmpty()) throw FatalForwarderException("None of the source channels could be found (is the account a member?)")
+            log("INFO", "Forwarding ${sources.size} source(s) as ${account.name}.")
+            _status.value = BotRunState(
+                botId = botId, status = BotStatus.RUNNING, startedAtEpochMs = System.currentTimeMillis()
+            )
+
+            var state = loadState(statePath)
+            state = catchUp(session, cfg, sources, targetId, state, statePath)
+            eventLoop(session, cfg, sources, targetId, incoming, state, statePath)
+        } finally {
+            session.updateListener = null
+            incoming.close()
+            withContext(NonCancellable) { runCatching { session.close() } }
+        }
+    }
+
+    private suspend fun resolveAll(session: TdAccountSession, refs: List<String>): Map<Long, String> {
+        val out = LinkedHashMap<Long, String>()
+        for (ref in refs) {
+            val id = resolveChat(session, ref)
+            if (id == null) log("WARN", "Source not found: $ref") else out[id] = ref
+        }
+        return out
+    }
+
+    private suspend fun resolveChat(session: TdAccountSession, raw: String): Long? {
+        val ref = raw.trim()
+        if (ref.isEmpty()) return null
+        val numeric = ref.toLongOrNull()
+        val res = if (numeric != null) {
+            session.sendRequest(TdApi.GetChat(numeric))
+        } else {
+            val username = ref.replace(TME_PREFIX, "").removePrefix("@").trim('/')
+            session.sendRequest(TdApi.SearchPublicChat(username))
+        }
+        return (res as? TdApi.Chat)?.id
+    }
+
+    // ---- catch-up / backfill --------------------------------------------------------------------
+
+    private suspend fun catchUp(
+        session: TdAccountSession,
+        cfg: ForwarderConfig,
+        sources: Map<Long, String>,
+        targetId: Long,
+        initial: ForwarderState,
+        statePath: File
+    ): ForwarderState {
+        var state = initial
+        for ((chatId, ref) in sources) {
+            val lastSeen = state.lastSeen[chatId.toString()]
+            val wanted: List<TdApi.Message> = when {
+                lastSeen != null -> fetchHistory(session, chatId, minIdExclusive = lastSeen, maxCount = 200)
+                cfg.backfillOnStart > 0 -> fetchHistory(session, chatId, 0L, cfg.backfillOnStart)
+                else -> {
+                    // First start: begin with new posts only, remember where "now" is.
+                    val newest = fetchHistory(session, chatId, 0L, 1).firstOrNull()
+                    if (newest != null) state = state.withLastSeen(chatId, newest.id)
+                    emptyList()
+                }
+            }
+            if (cfg.backfillOnStart > 0 && lastSeen != null) {
+                val extra = fetchHistory(session, chatId, 0L, cfg.backfillOnStart)
+                    .filter { m -> wanted.none { it.id == m.id } }
+                state = processUnits(session, cfg, targetId, ForwardGrouping.group(wanted + extra, { it.id }, { it.mediaAlbumId }), state, statePath)
+            } else {
+                state = processUnits(session, cfg, targetId, ForwardGrouping.group(wanted, { it.id }, { it.mediaAlbumId }), state, statePath)
+            }
+            if (wanted.isNotEmpty()) log("INFO", "Caught up $ref (${wanted.size} post(s) checked).")
+        }
+        saveState(statePath, state)
+        return state
+    }
+
+    private suspend fun fetchHistory(
+        session: TdAccountSession,
+        chatId: Long,
+        minIdExclusive: Long,
+        maxCount: Int
+    ): List<TdApi.Message> {
+        val out = ArrayList<TdApi.Message>()
+        var from = 0L
+        var guard = 0
+        while (out.size < maxCount && guard++ < 100) {
+            val res = session.sendRequest(TdApi.GetChatHistory(chatId, from, 0, 50, false))
+            val messages = (res as? TdApi.Messages)?.messages?.toList().orEmpty()
+            if (messages.isEmpty()) break
+            var reached = false
+            for (m in messages) {
+                if (m.id <= minIdExclusive) {
+                    reached = true
+                    break
+                }
+                out.add(m)
+                if (out.size >= maxCount) break
+            }
+            if (reached) break
+            from = messages.last().id
+        }
+        return out.sortedBy { it.id }
+    }
+
+    // ---- live loop ------------------------------------------------------------------------------
+
+    private suspend fun eventLoop(
+        session: TdAccountSession,
+        cfg: ForwarderConfig,
+        sources: Map<Long, String>,
+        targetId: Long,
+        incoming: Channel<TdApi.Message>,
+        initial: ForwarderState,
+        statePath: File
+    ) {
+        var state = initial
+        val albums = LinkedHashMap<Long, Pending>()
+        while (currentCoroutineContext().isActive) {
+            if (AccountLocks.isYieldRequested(cfg.accountId)) {
+                log("INFO", "Account needed by another task; pausing the forwarder briefly.")
+                _status.value = _status.value.copy(status = BotStatus.RECONNECTING)
+                return
+            }
+            check(!session.closed) { "Telegram session closed unexpectedly" }
+
+            val msg = withTimeoutOrNull(1_000L) { incoming.receiveCatching().getOrNull() }
+            val now = System.currentTimeMillis()
+            if (msg != null && sources.containsKey(msg.chatId)) {
+                if (msg.mediaAlbumId != 0L) {
+                    bufferAlbumPart(albums, msg, now)
+                } else {
+                    state = processUnits(session, cfg, targetId, listOf(listOf(msg)), state, statePath)
+                }
+            }
+            val units = takeReadyAlbums(albums, now)
+            if (units.isNotEmpty()) state = processUnits(session, cfg, targetId, units, state, statePath)
+            if (_status.value.status == BotStatus.RECONNECTING) {
+                _status.value = _status.value.copy(status = BotStatus.RUNNING)
+            }
+        }
+    }
+
+    private fun bufferAlbumPart(albums: MutableMap<Long, Pending>, msg: TdApi.Message, now: Long) {
+        val p = albums.getOrPut(msg.mediaAlbumId) { Pending(msg.chatId, now) }
+        p.messages.add(msg)
+        p.lastMs = now
+    }
+
+    /** Removes albums that stopped receiving parts and returns them as forwarding units. */
+    private fun takeReadyAlbums(albums: MutableMap<Long, Pending>, now: Long): List<List<TdApi.Message>> {
+        val ready = albums.filterValues { now - it.lastMs >= ALBUM_IDLE_MS }
+        ready.keys.forEach { albums.remove(it) }
+        return ready.values.map { p -> p.messages.sortedBy { it.id } }
+    }
+
+    // ---- filtering + forwarding -----------------------------------------------------------------
+
+    private suspend fun processUnits(
+        session: TdAccountSession,
+        cfg: ForwarderConfig,
+        targetId: Long,
+        units: List<List<TdApi.Message>>,
+        initial: ForwarderState,
+        statePath: File
+    ): ForwarderState {
+        var state = initial
+        for (unit in units) {
+            if (unit.isEmpty()) continue
+            val chatId = unit.first().chatId
+            val ids = unit.map { it.id }
+            if (ids.all { state.isHandled(chatId, it) }) continue
+            val reason = ForwardFilter.skipReason(ForwardFilter.combine(unit.map { infoOf(it) }), cfg)
+            val sent = when {
+                reason != null -> {
+                    log("INFO", "Skipped post ${ids.first()}: $reason.")
+                    true
+                }
+                cfg.dryRun -> {
+                    log("INFO", "Dry run: would forward ${ids.size} message(s) starting at ${ids.first()}.")
+                    true
+                }
+                else -> forward(session, cfg, targetId, chatId, ids)
+            }
+            state = if (sent) state.markHandled(chatId, ids) else state.withLastSeen(chatId, ids.max())
+            saveState(statePath, state)
+            if (reason == null && !cfg.dryRun && sent && cfg.forwardDelaySec > 0) delay(cfg.forwardDelaySec * 1000L)
+        }
+        return state
+    }
+
+    private suspend fun forward(
+        session: TdAccountSession,
+        cfg: ForwarderConfig,
+        targetId: Long,
+        chatId: Long,
+        ids: List<Long>
+    ): Boolean {
+        repeat(3) { attempt ->
+            val req = TdApi.ForwardMessages().apply {
+                this.chatId = targetId
+                this.fromChatId = chatId
+                this.messageIds = ids.toLongArray()
+                this.sendCopy = cfg.dropAuthor
+                this.removeCaption = false
+            }
+            when (val res = session.sendRequest(req)) {
+                is TdApi.Messages -> {
+                    log("INFO", "Forwarded ${ids.size} message(s) from $chatId.")
+                    return true
+                }
+                is TdApi.Error -> {
+                    val wait = retryAfterSeconds(res)
+                    if (wait != null && attempt < 2) {
+                        log("WARN", "Telegram asked to wait ${wait}s before forwarding.")
+                        delay((wait + 1) * 1000L)
+                    } else {
+                        log("ERROR", "Forward failed (${res.code}): ${res.message}")
+                        // Permanent refusals (restricted channel, deleted post, ...) are not retried forever.
+                        return res.code in 400..499 && res.code != 429
+                    }
+                }
+                else -> {
+                    log("ERROR", "Unexpected forward response")
+                    return false
+                }
+            }
+        }
+        return false
+    }
+
+    private fun retryAfterSeconds(error: TdApi.Error): Int? {
+        if (error.code != 429) return null
+        return Regex("(\\d+)").find(error.message.substringAfter("retry after", error.message))?.value?.toIntOrNull() ?: 5
+    }
+
+    private fun infoOf(m: TdApi.Message): FwdMessageInfo {
+        val content = m.content
+        val kind: String
+        val formatted: TdApi.FormattedText?
+        when (content) {
+            is TdApi.MessagePhoto -> { kind = "photo"; formatted = content.caption }
+            is TdApi.MessageVideo -> { kind = "video"; formatted = content.caption }
+            is TdApi.MessageDocument -> { kind = "document"; formatted = content.caption }
+            is TdApi.MessageText -> { kind = "text"; formatted = content.text }
+            else -> { kind = "other"; formatted = null }
+        }
+        val hasLink = formatted?.entities?.any {
+            it.type is TdApi.TextEntityTypeUrl || it.type is TdApi.TextEntityTypeTextUrl
+        } == true
+        return FwdMessageInfo(
+            kind = kind,
+            text = formatted?.text.orEmpty(),
+            hasLink = hasLink,
+            hasButtons = m.replyMarkup is TdApi.ReplyMarkupInlineKeyboard,
+            isForward = m.forwardInfo != null
+        )
+    }
+
+    // ---- state ----------------------------------------------------------------------------------
+
+    private fun loadState(file: File): ForwarderState = runCatching {
+        if (file.exists()) json.decodeFromString(ForwarderState.serializer(), file.readText()) else ForwarderState()
+    }.getOrDefault(ForwarderState())
+
+    private fun saveState(file: File, state: ForwarderState) {
+        runCatching {
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(json.encodeToString(ForwarderState.serializer(), state))
+            if (!tmp.renameTo(file)) file.writeText(tmp.readText())
+        }
+    }
+
+    companion object {
+        const val ALBUM_IDLE_MS = 2_500L
+        private val TME_PREFIX = Regex("^(?:https?:)?(?://)?t\\.me/", RegexOption.IGNORE_CASE)
+    }
+}

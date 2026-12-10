@@ -127,7 +127,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
                 else -> it.bots.mapIndexed { index, bot ->
-                    if (index == 0) bot.copy(token = token) else bot
+                    if (index == 0) bot.copy(
+                        token = token,
+                        chatIds = groups,
+                        message = message,
+                        windowStart = windowStart.trim(),
+                        windowEnd = windowEnd.trim(),
+                        shuffleChats = shuffleGroups,
+                        minDelayBetweenChatsSec = minD,
+                        maxDelayBetweenChatsSec = maxD
+                    ) else bot
                 }
             }
             it.copy(

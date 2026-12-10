@@ -4,6 +4,7 @@ import android.content.Context
 import com.infinity.dailygroupmessenger.bot.data.BotStore
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
 import com.infinity.dailygroupmessenger.bot.forwarder.AccountForwarderRunner
+import com.infinity.dailygroupmessenger.service.BotAlerts
 import com.infinity.dailygroupmessenger.bot.model.BotEngineType
 import com.infinity.dailygroupmessenger.bot.model.BotLogLine
 import com.infinity.dailygroupmessenger.bot.model.BotRunState
@@ -34,6 +35,7 @@ object BotManager {
     private val stateJobs = ConcurrentHashMap<String, Job>()
     /** Crash history per bot. Only a user-initiated start/stop clears it, never an auto-restart. */
     private val crashBackoffs = ConcurrentHashMap<String, CrashBackoff>()
+    private val restartCounts = ConcurrentHashMap<String, Int>()
 
     /** Bots waiting out a crash-restart delay. They still count as running so the host service stays up. */
     private val pendingRestarts = ConcurrentHashMap<String, Job>()
@@ -63,6 +65,11 @@ object BotManager {
 
     fun logsFor(botId: String): StateFlow<List<BotLogLine>> = logBuffer.stream(botId)
 
+    /** Persisted log text (current + rotated file) for export; empty until the bot ran at least once. */
+    fun logFileText(botId: String): String = logBuffer.file?.read(botId).orEmpty()
+
+    private fun BotRunState.withRestarts(botId: String): BotRunState = copy(restarts = restartCounts[botId] ?: 0)
+
     fun clearLogs(botId: String) = logBuffer.clear(botId)
 
     fun isRunning(botId: String): Boolean = runners.containsKey(botId)
@@ -91,28 +98,18 @@ object BotManager {
             // A manual start supersedes a pending auto-restart and wipes the crash history.
             pendingRestarts.remove(bot.id)?.cancel()
             crashBackoffs.remove(bot.id)
+            restartCounts.remove(bot.id)
             publishRunningCount()
+        }
+        if (context != null && logBuffer.file == null) {
+            logBuffer.file = BotLogFile(File(context.applicationContext.filesDir, "bot_logs"))
         }
         if (runners.containsKey(bot.id)) return true
         if (!bot.enabled) {
             logBuffer.log(bot.id, "WARN", "Bot '${bot.name}' is disabled; not starting.")
             return false
         }
-        if (bot.engine == BotEngineType.PYTHON_SCRIPT) {
-            if (bot.pythonScriptFileName.isNullOrBlank()) {
-                logBuffer.log(bot.id, "ERROR", "No .py script imported for '${bot.name}'.")
-                return false
-            }
-        } else if (bot.engine == BotEngineType.KOTLIN_NATIVE) {
-            if (bot.botToken.isBlank()) {
-                logBuffer.log(bot.id, "ERROR", "Bot token is empty; cannot start '${bot.name}'.")
-                return false
-            }
-            if (bot.nativeModule == null) {
-                logBuffer.log(bot.id, "ERROR", "No native module selected for '${bot.name}'.")
-                return false
-            }
-        }
+        if (!hasValidEngineConfiguration(bot)) return false
 
         val runner = runnerFactory(bot)
         runner.onTerminated = { handleUnexpectedTermination(context, bot, workDir, runner) }
@@ -120,10 +117,10 @@ object BotManager {
         previous?.cancel()
         runners[bot.id] = runner
         publishRunningCount()
-        _states.value = _states.value + (bot.id to runner.status.value.scrubbed())
+        _states.value = _states.value + (bot.id to runner.status.value.withRestarts(bot.id).scrubbed())
         stateJobs[bot.id] = managerScope.launch {
             runner.status.collect { state ->
-                _states.value = _states.value + (bot.id to state.scrubbed())
+                _states.value = _states.value + (bot.id to state.withRestarts(bot.id).scrubbed())
             }
         }
         logBuffer.log(
@@ -147,6 +144,31 @@ object BotManager {
             }
         }
         return true
+    }
+
+    private fun hasValidEngineConfiguration(bot: BotConfig): Boolean {
+        return when (bot.engine) {
+            BotEngineType.PYTHON_SCRIPT -> {
+                if (bot.pythonScriptFileName.isNullOrBlank()) {
+                    logBuffer.log(bot.id, "ERROR", "No .py script imported for '${bot.name}'.")
+                    false
+                } else true
+            }
+            BotEngineType.KOTLIN_NATIVE -> {
+                when {
+                    bot.botToken.isBlank() -> {
+                        logBuffer.log(bot.id, "ERROR", "Bot token is empty; cannot start '${bot.name}'.")
+                        false
+                    }
+                    bot.nativeModule == null -> {
+                        logBuffer.log(bot.id, "ERROR", "No native module selected for '${bot.name}'.")
+                        false
+                    }
+                    else -> true
+                }
+            }
+            BotEngineType.ACCOUNT_FORWARDER -> true
+        }
     }
 
     fun stop(botId: String) {
@@ -213,6 +235,7 @@ object BotManager {
                 removeRunner(bot.id)
                 if (status.fatal || conflict) {
                     _states.value = _states.value + (bot.id to status.copy(status = BotStatus.ERROR).scrubbed())
+                    context?.let { BotAlerts.notifyStopped(it.applicationContext, bot.id, bot.name, status.lastError) }
                 }
                 return
             }
@@ -226,6 +249,11 @@ object BotManager {
                     status = BotStatus.ERROR,
                     lastError = "Auto-restart halted after repeated crashes"
                 ).scrubbed())
+                context?.let {
+                    BotAlerts.notifyStopped(
+                        it.applicationContext, bot.id, bot.name, "auto-restart halted after repeated crashes"
+                    )
+                }
                 return
             }
 
@@ -249,11 +277,12 @@ object BotManager {
             }
             pendingRestarts[bot.id] = restart
             removeRunner(bot.id)
+            restartCounts.merge(bot.id, 1) { a, b -> a + b }
             _states.value = _states.value + (bot.id to BotRunState(
                 botId = bot.id,
                 status = BotStatus.RECONNECTING,
                 lastError = status.lastError
-            ).scrubbed())
+            ).withRestarts(bot.id).scrubbed())
         }
     }
 

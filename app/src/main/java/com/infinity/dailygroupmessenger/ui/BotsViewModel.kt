@@ -65,6 +65,8 @@ class BotsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearLogs(botId: String) = BotManager.clearLogs(botId)
 
+    fun logFileText(botId: String): String = BotManager.logFileText(botId)
+
     fun addBot(bot: BotConfig) {
         store.addBot(bot)
         if (bot.engine == BotEngineType.PYTHON_SCRIPT) {

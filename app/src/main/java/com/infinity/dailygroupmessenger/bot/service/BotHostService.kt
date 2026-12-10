@@ -3,23 +3,35 @@ package com.infinity.dailygroupmessenger.bot.service
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.infinity.dailygroupmessenger.bot.data.BotHostSettings
+import com.infinity.dailygroupmessenger.bot.data.BotHostSettingsStore
 import com.infinity.dailygroupmessenger.bot.data.BotStore
+import com.infinity.dailygroupmessenger.bot.data.HeartbeatMode
 import com.infinity.dailygroupmessenger.bot.runtime.BotManager
 import com.infinity.dailygroupmessenger.bot.runtime.NetworkMonitor
+import com.infinity.dailygroupmessenger.bot.runtime.WakeLockPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -32,13 +44,27 @@ class BotHostService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var networkMonitor: NetworkMonitor
     private var observer: Job? = null
+    private var policyJob: Job? = null
     private var foregroundStarted = false
+
+    // Doze resilience: optional CPU wake-lock + keep-alive heartbeat alarm.
+    private var wakeLock: PowerManager.WakeLock? = null
+    private val charging = MutableStateFlow(false)
+    private var powerReceiver: BroadcastReceiver? = null
+    private var scheduledHeartbeat: HeartbeatMode? = null
 
     override fun onCreate() {
         super.onCreate()
         createChannel()
         networkMonitor = NetworkMonitor(applicationContext)
         networkMonitor.start { BotManager.notifyNetworkAvailable() }
+        registerPowerReceiver()
+        val settingsFlow = BotHostSettingsStore.get(applicationContext).settings
+        policyJob = scope.launch {
+            combine(BotManager.runningCount, settingsFlow, charging) { count, settings, plugged ->
+                Triple(count, settings, plugged)
+            }.collect { (count, settings, plugged) -> applyPolicy(count, settings, plugged) }
+        }
         observer = scope.launch {
             BotManager.runningCount.collect { count ->
                 if (!foregroundStarted) return@collect
@@ -148,8 +174,71 @@ class BotHostService : Service() {
     override fun onDestroy() {
         networkMonitor.stop()
         observer?.cancel()
+        policyJob?.cancel()
+        // Always give back the CPU lock and the alarm, whatever the reason we are going away.
+        releaseWakeLock()
+        cancelHeartbeat()
+        powerReceiver?.let { runCatching { unregisterReceiver(it) } }
+        powerReceiver = null
         scope.cancel()
         super.onDestroy()
+    }
+
+    /** Re-evaluates the heartbeat alarm and wake-lock from the current bot count, settings and power state. */
+    private fun applyPolicy(count: Int, settings: BotHostSettings, plugged: Boolean) {
+        if (WakeLockPolicy.shouldHold(settings.wakeLock, plugged, count)) acquireWakeLock() else releaseWakeLock()
+
+        val wanted = if (count > 0 && settings.heartbeat != HeartbeatMode.OFF) settings.heartbeat else null
+        if (wanted == null) {
+            cancelHeartbeat()
+        } else if (wanted != scheduledHeartbeat) {
+            BotHeartbeat.schedule(applicationContext, wanted)
+            scheduledHeartbeat = wanted
+        }
+    }
+
+    private fun cancelHeartbeat() {
+        runCatching { BotHeartbeat.cancel(applicationContext) }
+        scheduledHeartbeat = null
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireWakeLock() {
+        val lock = wakeLock ?: (getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DailyGroupMessenger:BotHost")
+            .apply { setReferenceCounted(false) }
+            .also { wakeLock = it }
+        if (!lock.isHeld) lock.acquire()
+    }
+
+    private fun releaseWakeLock() {
+        val lock = wakeLock ?: return
+        if (lock.isHeld) runCatching { lock.release() }
+    }
+
+    private fun registerPowerReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                when (intent.action) {
+                    Intent.ACTION_POWER_CONNECTED -> charging.value = true
+                    Intent.ACTION_POWER_DISCONNECTED -> charging.value = false
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+        }
+        // Sticky battery broadcast gives the initial plugged state without waiting for a change.
+        val sticky = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        charging.value = WakeLockPolicy.isPlugged(sticky?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(receiver, filter)
+        }
+        powerReceiver = receiver
     }
 
     companion object {

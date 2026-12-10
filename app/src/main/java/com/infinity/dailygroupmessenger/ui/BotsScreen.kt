@@ -65,6 +65,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.infinity.dailygroupmessenger.bot.data.HeartbeatMode
+import com.infinity.dailygroupmessenger.bot.data.WakeLockMode
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
 import com.infinity.dailygroupmessenger.bot.model.BotEngineType
 import com.infinity.dailygroupmessenger.bot.model.BotStatus
@@ -104,6 +106,7 @@ fun BotsScreen(
     val bots by vm.bots.collectAsState()
     val states by vm.runningStates.collectAsState()
     val runningCount by vm.runningCount.collectAsState()
+    val hostSettings by vm.hostSettings.collectAsState()
 
     var showEngineChoice by remember { mutableStateOf(false) }
     var editorBot by remember { mutableStateOf<BotConfig?>(null) }
@@ -137,6 +140,7 @@ fun BotsScreen(
         item {
             Spacer(Modifier.height(8.dp))
             ElevatedCard(
+                modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.elevatedCardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant
                 )
@@ -188,6 +192,38 @@ fun BotsScreen(
                             )
                         )
                     }
+                    Text("Keep-Alive Heartbeat", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HeartbeatMode.values().forEach { mode ->
+                            FilterChip(
+                                selected = hostSettings.heartbeat == mode,
+                                onClick = { vm.setHeartbeat(mode) },
+                                label = { Text(mode.label) }
+                            )
+                        }
+                    }
+                    Text("CPU Wake-Lock", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        WakeLockMode.values().forEach { mode ->
+                            FilterChip(
+                                selected = hostSettings.wakeLock == mode,
+                                onClick = { vm.setWakeLock(mode) },
+                                label = { Text(mode.label) }
+                            )
+                        }
+                    }
+                    if (hostSettings.wakeLock == WakeLockMode.ALWAYS) {
+                        Text(
+                            "Always-on keeps the CPU awake and increases battery drain while unplugged.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    Text(
+                        "Running overnight? On OnePlus/OxygenOS also disable \"Sleep standby optimization\" " +
+                            "(Settings > Battery) and allow auto-launch/background activity for this app.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                     if (bots.isEmpty()) {
                         Text(
                             "No bots yet. Tap + to import a Python script or create a built-in Kotlin bot.",

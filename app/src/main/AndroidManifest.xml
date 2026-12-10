@@ -46,6 +46,10 @@
             android:foregroundServiceType="dataSync" />
 
         <receiver
+            android:name=".bot.service.BotHeartbeatReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".receiver.DailyAlarmReceiver"
             android:exported="false" />
 

@@ -4,7 +4,11 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.infinity.dailygroupmessenger.bot.data.BotHostSettings
+import com.infinity.dailygroupmessenger.bot.data.BotHostSettingsStore
 import com.infinity.dailygroupmessenger.bot.data.BotStore
+import com.infinity.dailygroupmessenger.bot.data.HeartbeatMode
+import com.infinity.dailygroupmessenger.bot.data.WakeLockMode
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
 import com.infinity.dailygroupmessenger.bot.model.BotEngineType
 import com.infinity.dailygroupmessenger.bot.model.BotLogLine
@@ -34,6 +38,15 @@ class BotsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _bots = MutableStateFlow(store.loadBots())
     val bots: StateFlow<List<BotConfig>> = _bots.asStateFlow()
+
+    private val hostSettingsStore = BotHostSettingsStore.get(application)
+
+    /** Doze keep-alive + CPU wake-lock settings; BotHostService reacts to changes live. */
+    val hostSettings: StateFlow<BotHostSettings> = hostSettingsStore.settings
+
+    fun setHeartbeat(mode: HeartbeatMode) = hostSettingsStore.update { it.copy(heartbeat = mode) }
+
+    fun setWakeLock(mode: WakeLockMode) = hostSettingsStore.update { it.copy(wakeLock = mode) }
 
     val runningStates: StateFlow<Map<String, BotRunState>> = BotManager.states
     val runningCount: StateFlow<Int> = BotManager.runningCount

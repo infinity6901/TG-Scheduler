@@ -192,6 +192,11 @@ object BotManager {
     fun startAll(context: Context, bots: List<BotConfig>): Int =
         bots.count { it.enabled && start(context, it) }
 
+    /** Called by the heartbeat alarm: lets every running bot self-check after a possible CPU deep sleep. */
+    fun onHeartbeat(nowMs: Long = System.currentTimeMillis()) {
+        runners.values.forEach { runCatching { it.onHeartbeat(nowMs) } }
+    }
+
     fun notifyNetworkAvailable() {
         runners.values.forEach { runCatching { it.onNetworkAvailable() } }
     }

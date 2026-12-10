@@ -12,23 +12,27 @@ import androidx.core.content.ContextCompat
 import com.infinity.dailygroupmessenger.bot.data.BotStore
 import com.infinity.dailygroupmessenger.bot.service.BotHostService
 import com.infinity.dailygroupmessenger.scheduler.AlarmScheduler
-import com.infinity.dailygroupmessenger.ui.MainActivity
 
 class BootReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action !in VALID_ACTIONS) return
 
-        maybeStartBotHost(context)
-
-        // Rescheduling reads/writes files, so keep it off the main thread.
+        // Rescheduling and reading the bot config touch files, so keep them off the main thread.
         val pending = goAsync()
         val appContext = context.applicationContext
+        // Only a real boot may (try to) start the host. Time/timezone changes and app updates are
+        // background contexts where the start is refused and would just spam the resume notification.
+        val isBoot = intent.action == Intent.ACTION_BOOT_COMPLETED
         Thread {
             try {
                 AlarmScheduler(appContext).scheduleAll(forceRepick = false)
             } finally {
-                pending.finish()
+                try {
+                    if (isBoot) maybeStartBotHost(appContext)
+                } finally {
+                    pending.finish()
+                }
             }
         }.start()
     }
@@ -44,19 +48,25 @@ class BootReceiver : BroadcastReceiver() {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel("bot_boot_resume_channel", "Bot Host", NotificationManager.IMPORTANCE_HIGH)
             nm.createNotificationChannel(channel)
-            val pi = PendingIntent.getActivity(
+            // Tapping a notification is a user interaction, so it may start the foreground service directly.
+            val pi = PendingIntent.getForegroundService(
                 context,
                 43022,
-                Intent(context, MainActivity::class.java),
+                Intent(context, BotHostService::class.java).setAction(BotHostService.ACTION_START),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val n = NotificationCompat.Builder(context, "bot_boot_resume_channel")
                 .setContentTitle("Bot Host")
-                .setContentText("Tap to start hosted Telegram bots after reboot")
+                .setContentText("Tap to resume ${bots.size} auto-start ${if (bots.size == 1) "bot" else "bots"} after reboot")
                 .setSmallIcon(android.R.drawable.ic_dialog_email)
                 .setContentIntent(pi)
+                .setAutoCancel(true)
                 .build()
-            nm.notify(43022, n)
+            try {
+                nm.notify(43022, n)
+            } catch (_: SecurityException) {
+                // POST_NOTIFICATIONS denied
+            }
         }
     }
 

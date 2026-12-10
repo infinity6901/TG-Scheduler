@@ -99,7 +99,17 @@ data class QueuePosterConfig(
     val intervalHours: Int = 24,
     val quietHoursStart: Int = 23,
     val quietHoursEnd: Int = 8,
-    val shuffleQueue: Boolean = false
+    val shuffleQueue: Boolean = false,
+    /** Fixed interval in minutes; 0 = use [intervalHours]. */
+    val intervalMinutes: Int = 0,
+    /** Random interval window in minutes (both > 0 and max >= min enables it). */
+    val randomMinMinutes: Int = 0,
+    val randomMaxMinutes: Int = 0,
+    /** `HH:MM-HH:MM`, `none` to disable; blank = legacy [quietHoursStart]/[quietHoursEnd] (whole hours). */
+    val quietHours: String = "",
+    /** `tags` (only hashtags), `full` or `none`. Applies to photo/video/document posts. */
+    val captionMode: String = "tags",
+    val extraHashtags: String = ""
 )
 
 @Serializable

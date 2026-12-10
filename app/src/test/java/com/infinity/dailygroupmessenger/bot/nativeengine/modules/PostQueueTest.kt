@@ -70,3 +70,54 @@ class PostQueueTest {
         assertEquals("chat-b", reloaded.snapshot().last().fromChatId)
     }
 }
+
+class PostQueueDedupeTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private fun post(id: Long, vararg keys: String) =
+        QueuedPost("c", id, media = listOf(MediaRef("photo", "f$id")), keys = keys.toList())
+
+    @Test
+    fun `enqueue rejects a repeated dedupe key even after the post was taken`() {
+        val q = PostQueue(java.io.File(tmp.root, "q.json"))
+        assertTrue(q.enqueue(post(1, "fuid:a")))
+        assertTrue(!q.enqueue(post(2, "fuid:a")))
+        q.takeNext(1, false)
+        assertTrue(!q.enqueue(post(3, "fuid:a")))
+    }
+
+    @Test
+    fun `clear forgets keys so cleared posts can be queued again`() {
+        val q = PostQueue(java.io.File(tmp.root, "q.json"))
+        q.enqueue(post(1, "fuid:a"))
+        assertEquals(1, q.clear())
+        assertTrue(q.enqueue(post(2, "fuid:a")))
+    }
+
+    @Test
+    fun `failed posts are parked and retry puts them back`() {
+        val q = PostQueue(java.io.File(tmp.root, "q.json"))
+        q.enqueue(post(1, "k1"))
+        val taken = q.takeNext(1, false).single()
+        q.markFailed(taken)
+        assertEquals(1, q.stats().failed)
+        assertEquals(0, q.size())
+        assertEquals(1, q.requeueFailed())
+        assertEquals(1, q.size())
+    }
+
+    @Test
+    fun `state and keys survive restart and the old list format still loads`() {
+        val file = java.io.File(tmp.root, "q.json")
+        PostQueue(file).apply { enqueue(post(1, "k1")); markPosted() }
+        val reloaded = PostQueue(file)
+        assertTrue(!reloaded.enqueue(post(2, "k1")))
+        assertEquals(1, reloaded.stats().posted)
+
+        val legacy = java.io.File(tmp.root, "legacy.json")
+        legacy.writeText("""[{"fromChatId":"c","messageId":5}]""")
+        assertEquals(5L, PostQueue(legacy).snapshot().single().messageId)
+    }
+}

@@ -111,10 +111,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val maxD = maxDelaySec.coerceAtLeast(minD)
         val token = dailyBotToken.trim()
         store.updateConfig {
-            val bots = if (it.bots.isEmpty()) {
-                it.bots
-            } else {
-                it.bots.mapIndexed { index, bot ->
+            val bots = when {
+                it.bots.isEmpty() && token.isBlank() -> it.bots
+                it.bots.isEmpty() -> listOf(
+                    BotConfig(
+                        name = "Daily Bot",
+                        token = token,
+                        chatIds = groups,
+                        message = message,
+                        windowStart = windowStart.trim(),
+                        windowEnd = windowEnd.trim(),
+                        shuffleChats = shuffleGroups,
+                        minDelayBetweenChatsSec = minD,
+                        maxDelayBetweenChatsSec = maxD
+                    )
+                )
+                else -> it.bots.mapIndexed { index, bot ->
                     if (index == 0) bot.copy(token = token) else bot
                 }
             }

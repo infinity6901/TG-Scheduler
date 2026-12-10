@@ -286,7 +286,7 @@ class PythonBotRunner(override val botId: String) : BotRunner {
             val connection = parsedUrl.openConnection() as? HttpURLConnection
                 ?: throw IllegalArgumentException("Only HTTPS URLs are supported")
             connections += connection
-            try {
+            return try {
                 connection.requestMethod = verb
                 connection.connectTimeout = timeoutMs.coerceIn(1_000, MAX_HTTP_TIMEOUT_MS)
                 connection.readTimeout = timeoutMs.coerceIn(1_000, MAX_HTTP_TIMEOUT_MS)

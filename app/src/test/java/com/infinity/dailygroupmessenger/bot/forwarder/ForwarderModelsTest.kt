@@ -80,3 +80,16 @@ class ForwarderModelsTest {
         assertEquals(listOf(listOf(1L), listOf(2L, 3L, 4L), listOf(5L)), units.map { u -> u.map { it.id } })
     }
 }
+
+class ForwarderRetryStateTest {
+    @Test
+    fun failedPostsAreRememberedAndClearedWhenHandled() {
+        var s = ForwarderState().markFailed(7, listOf(10, 11))
+        assertEquals(listOf(10L, 11L), s.failed["7"])
+        assertEquals(11L, s.lastSeen["7"])
+        s = s.markHandled(7, listOf(10))
+        assertEquals(listOf(11L), s.failed["7"])
+        s = s.markHandled(7, listOf(11))
+        assertFalse(s.failed.containsKey("7"))
+    }
+}

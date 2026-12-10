@@ -131,23 +131,25 @@ class BotWorkerService : Service() {
         }
 
         val text = ScheduleCalculator.expandMessageTemplate(bot.message, ZonedDateTime.now())
-        val sender = BotApiSender()
-        val result = sender.sendToChats(
-            token = bot.token,
-            chatIds = bot.chatIds,
-            message = text,
-            minDelaySec = bot.minDelayBetweenChatsSec,
-            maxDelaySec = bot.maxDelayBetweenChatsSec,
-            onLog = { level, logText -> store.appendLog(bot.name, logText, level) }
-        )
-
+        // The wake lock must be held while the HTTP requests and inter-chat delays run, not after them.
         val wakeMs = ((bot.chatIds.size * (bot.maxDelayBetweenChatsSec + 15L) + 240L) * 1000L)
             .coerceIn(5 * 60_000L, 3 * 60 * 60_000L)
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DailyGroupMessenger::BotWakeLock")
+        wakeLock.setReferenceCounted(false)
         wakeLock.acquire(wakeMs)
 
         try {
+            val sender = BotApiSender()
+            val result = sender.sendToChats(
+                token = bot.token,
+                chatIds = bot.chatIds,
+                message = text,
+                minDelaySec = bot.minDelayBetweenChatsSec,
+                maxDelaySec = bot.maxDelayBetweenChatsSec,
+                shuffle = bot.shuffleChats,
+                onLog = { level, logText -> store.appendLog(bot.name, logText, level) }
+            )
             if (result.delivered > 0) {
                 store.updateState(botId) {
                     it.copy(
@@ -184,7 +186,18 @@ class BotWorkerService : Service() {
             scheduler.scheduleRetryBot(botId, runDay, System.currentTimeMillis() + RETRY_DELAY_MS)
             store.appendLog(botName, "$reason; retry $attempt/$MAX_RETRIES in ${RETRY_DELAY_MS / 60_000} min.", "WARN")
         } else {
-            store.updateState(botId) { it.copy(retryCount = 0, plannedDay = null, plannedEpochMs = null) }
+            // Mark the day as handled so the scheduler does not start another retry cycle inside the same window.
+            store.updateState(botId) {
+                it.copy(
+                    lastSentDay = runDay,
+                    lastSentEpochMs = System.currentTimeMillis(),
+                    lastSentOk = 0,
+                    lastSentFailed = failedCount,
+                    retryCount = 0,
+                    plannedDay = null,
+                    plannedEpochMs = null
+                )
+            }
             store.appendLog(botName, "$reason; giving up for $runDay.", "ERROR")
             scheduler.scheduleNextBot(botId)
         }

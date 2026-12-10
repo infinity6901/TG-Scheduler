@@ -121,3 +121,36 @@ class PostQueueDedupeTest {
         assertEquals(5L, PostQueue(legacy).snapshot().single().messageId)
     }
 }
+
+class PostQueueInflightTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    @Test
+    fun `posts taken but never acknowledged return to the queue after a restart`() {
+        val file = java.io.File(tmp.root, "q.json")
+        val q = PostQueue(file)
+        q.add(QueuedPost("c", 1))
+        q.add(QueuedPost("c", 2))
+        val taken = q.takeNext(2, false) // process "dies" before posting
+        assertEquals(2, taken.size)
+        assertEquals(0, q.size())
+
+        val reloaded = PostQueue(file)
+        assertEquals(listOf(1L, 2L), reloaded.snapshot().map { it.messageId })
+    }
+
+    @Test
+    fun `acknowledged posts do not come back`() {
+        val file = java.io.File(tmp.root, "q.json")
+        val q = PostQueue(file)
+        q.add(QueuedPost("c", 1))
+        q.add(QueuedPost("c", 2))
+        val taken = q.takeNext(2, false)
+        q.markPosted(taken[0])
+        q.release(taken[1])
+        val reloaded = PostQueue(file)
+        assertEquals(listOf(2L), reloaded.snapshot().map { it.messageId })
+    }
+}

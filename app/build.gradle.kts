@@ -8,6 +8,22 @@ plugins {
     id("com.chaquo.python")
 }
 
+/** Quotes [value] as a valid Java string literal so quotes, backslashes and newlines cannot break BuildConfig. */
+fun javaStringLiteral(value: String): String {
+    val sb = StringBuilder("\"")
+    for (c in value) {
+        when (c) {
+            '\\' -> sb.append("\\\\")
+            '"' -> sb.append("\\\"")
+            '\n' -> sb.append("\\n")
+            '\r' -> sb.append("\\r")
+            '\t' -> sb.append("\\t")
+            else -> sb.append(c)
+        }
+    }
+    return sb.append('"').toString()
+}
+
 val releaseStoreFilePath = System.getenv("RELEASE_STORE_FILE")?.takeIf { it.isNotBlank() }
 val hasReleaseSigning = releaseStoreFilePath != null &&
     !System.getenv("RELEASE_STORE_PASSWORD").isNullOrBlank() &&
@@ -40,12 +56,12 @@ android {
         buildConfigField("int", "DAILY_BOT_API_ID", (System.getenv("DAILY_BOT_API_ID")?.toIntOrNull() ?: 0).toString())
         buildConfigField("int", "DAILY_BOT_MIN_DELAY_BETWEEN_GROUPS_SEC", (System.getenv("DAILY_BOT_MIN_DELAY_BETWEEN_GROUPS_SEC")?.toIntOrNull() ?: 3).toString())
         buildConfigField("int", "DAILY_BOT_MAX_DELAY_BETWEEN_GROUPS_SEC", (System.getenv("DAILY_BOT_MAX_DELAY_BETWEEN_GROUPS_SEC")?.toIntOrNull() ?: 8).toString())
-        buildConfigField("String", "DAILY_BOT_API_HASH", "\"" + (System.getenv("DAILY_BOT_API_HASH") ?: "") + "\"")
-        buildConfigField("String", "DAILY_BOT_WINDOW_START", "\"" + (System.getenv("DAILY_BOT_WINDOW_START") ?: "09:00") + "\"")
-        buildConfigField("String", "DAILY_BOT_WINDOW_END", "\"" + (System.getenv("DAILY_BOT_WINDOW_END") ?: "21:00") + "\"")
-        buildConfigField("String", "DAILY_BOT_MESSAGE", "\"" + (System.getenv("DAILY_BOT_MESSAGE") ?: "") + "\"")
-        buildConfigField("String", "DAILY_BOT_GROUPS", "\"" + (System.getenv("DAILY_BOT_GROUPS") ?: "") + "\"")
-        buildConfigField("String", "DAILY_BOT_TOKEN", "\"" + (System.getenv("DAILY_BOT_TOKEN") ?: "") + "\"")
+        buildConfigField("String", "DAILY_BOT_API_HASH", javaStringLiteral(System.getenv("DAILY_BOT_API_HASH") ?: ""))
+        buildConfigField("String", "DAILY_BOT_WINDOW_START", javaStringLiteral(System.getenv("DAILY_BOT_WINDOW_START") ?: "09:00"))
+        buildConfigField("String", "DAILY_BOT_WINDOW_END", javaStringLiteral(System.getenv("DAILY_BOT_WINDOW_END") ?: "21:00"))
+        buildConfigField("String", "DAILY_BOT_MESSAGE", javaStringLiteral(System.getenv("DAILY_BOT_MESSAGE") ?: ""))
+        buildConfigField("String", "DAILY_BOT_GROUPS", javaStringLiteral(System.getenv("DAILY_BOT_GROUPS") ?: ""))
+        buildConfigField("String", "DAILY_BOT_TOKEN", javaStringLiteral(System.getenv("DAILY_BOT_TOKEN") ?: ""))
         buildConfigField("boolean", "DAILY_BOT_ENABLED", (System.getenv("DAILY_BOT_ENABLED")?.toBooleanStrictOrNull() ?: true).toString())
     }
 

@@ -71,7 +71,9 @@ object ForwardFilter {
 @Serializable
 data class ForwarderState(
     val lastSeen: Map<String, Long> = emptyMap(),
-    val handled: Map<String, List<Long>> = emptyMap()
+    val handled: Map<String, List<Long>> = emptyMap(),
+    /** Posts whose forward failed for a transient reason; retried later instead of being skipped for good. */
+    val failed: Map<String, List<Long>> = emptyMap()
 ) {
     fun isHandled(chatId: Long, messageId: Long): Boolean =
         handled[chatId.toString()]?.contains(messageId) == true
@@ -80,7 +82,19 @@ data class ForwarderState(
         val key = chatId.toString()
         val merged = ((handled[key] ?: emptyList()) + messageIds).distinct().takeLast(MAX_HANDLED_PER_CHAT)
         val newest = maxOf(lastSeen[key] ?: 0L, messageIds.maxOrNull() ?: 0L)
-        return copy(handled = handled + (key to merged), lastSeen = lastSeen + (key to newest))
+        val stillFailed = (failed[key] ?: emptyList()).filter { it !in messageIds }
+        return copy(
+            handled = handled + (key to merged),
+            lastSeen = lastSeen + (key to newest),
+            failed = if (stillFailed.isEmpty()) failed - key else failed + (key to stillFailed)
+        )
+    }
+
+    /** Remembers a transient failure; the cursor still moves on, but the ids are retried via [failed]. */
+    fun markFailed(chatId: Long, messageIds: List<Long>): ForwarderState {
+        val key = chatId.toString()
+        val merged = ((failed[key] ?: emptyList()) + messageIds).distinct().takeLast(MAX_FAILED_PER_CHAT)
+        return copy(failed = failed + (key to merged)).withLastSeen(chatId, messageIds.maxOrNull() ?: 0L)
     }
 
     fun withLastSeen(chatId: Long, messageId: Long): ForwarderState {
@@ -90,6 +104,7 @@ data class ForwarderState(
 
     companion object {
         const val MAX_HANDLED_PER_CHAT = 5_000
+        const val MAX_FAILED_PER_CHAT = 500
     }
 }
 

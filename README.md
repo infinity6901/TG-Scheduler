@@ -6,7 +6,7 @@ Standalone Kotlin + Jetpack Compose (Material 3) + TDLib Android app that sends 
 - **Multi-account TDLib** with in-app Phone / OTP / 2FA login. Every account has its own session directory and its own database key, which is wrapped by the Android Keystore (`db.key.enc`).
 - **Per-account overrides**: API ID/Hash, timeframe (`HH:MM`, `24:00` = end of day, overnight windows such as `22:00`-`02:00` supported), message, groups and group-order shuffling.
 - **Reliable background execution**: `AlarmManager.setExactAndAllowWhileIdle()` (alarm-clock fallback when the exact-alarm permission is missing) + short-lived `SendWorkerService` foreground runner + `BootReceiver` (reboot, time/zone change, app update, exact-alarm permission change).
-- **Verified delivery**: a day only counts as sent when Telegram confirms a message (`UpdateMessageSendSucceeded`). A run where nothing is delivered is retried up to 3 times, 15 minutes apart.
+- **Delivery tracking**: a day counts as sent when Telegram confirms at least one message (`UpdateMessageSendSucceeded`) or when messages were handed to Telegram but not confirmed before the timeout ("unconfirmed"). Unconfirmed runs are not retried, to avoid duplicate posts, so a missed send is possible in that case. A run where nothing was delivered or handed over is retried up to 3 times, 15 minutes apart.
 - **Safe session handling**: re-login and account deletion log the session out of Telegram; one lock per account prevents two TDLib clients on the same directory.
 - **Master Pause/Resume**, `{date}` / `{day}` message template variables, redacted JSON config export / import (login state is never imported), delete confirmation, and filterable monospace logs.
 
@@ -34,7 +34,7 @@ Each bot instance is a fully self-contained scheduled Telegram bot configured th
 |---|---|---|
 | `DAILY_BOT_PAUSED` | Master pause switch for this bot | `false` |
 | `DAILY_BOT_ENABLED` | Master enable switch for this bot | `true` |
-| `DAILY_BOT_TOKEN` | Telegram Bot API token (backend host bots are token-based) | `` |
+| `DAILY_BOT_TOKEN` | Telegram Bot API token (backend host bots are token-based). **It is compiled into the APK and can be extracted by anyone who gets the APK; never share a build containing a live token.** | `` |
 | `DAILY_BOT_API_ID` | Telegram API ID | `0` |
 | `DAILY_BOT_API_HASH` | Telegram API hash | `` |
 | `DAILY_BOT_WINDOW_START` | Daily send window start (`HH:MM`, `24:00`) | `09:00` |

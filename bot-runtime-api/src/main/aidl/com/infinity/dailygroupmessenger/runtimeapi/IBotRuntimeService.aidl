@@ -7,7 +7,7 @@ import com.infinity.dailygroupmessenger.runtimeapi.IBotRuntimeEvents;
 /** Remote Python execution API. Script source and capabilities are bot-scoped. */
 interface IBotRuntimeService {
     void startBot(String botId, String botName, String scriptSource, String envJson,
-                  ParcelFileDescriptor workspaceArchive,
+                  in ParcelFileDescriptor workspaceArchive,
                   IBotHostBridge hostBridge, IBotRuntimeEvents events);
     void stopBot(String botId);
 }

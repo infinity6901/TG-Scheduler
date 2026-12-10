@@ -465,6 +465,11 @@ def _log_entry(entry, level, text):
             pass
 
 
+def live_thread_count(bot_id):
+    """Number of still-running threads (run thread + children) that belong to ``bot_id``."""
+    return len(_live_idents(bot_id))
+
+
 def stop_bot(bot_id):
     """Signals the bot to stop; forces every thread it owns out if it ignores the cooperative stop."""
     with _lock:

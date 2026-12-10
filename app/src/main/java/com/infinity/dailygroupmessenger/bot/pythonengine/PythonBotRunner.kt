@@ -111,8 +111,28 @@ class PythonBotRunner(override val botId: String) : BotRunner {
         scope = null
         current?.cancel()
         withTimeoutOrNull(timeoutMs.coerceAtLeast(1_000L)) { current?.join() }
-        updateStatus(BotStatus.STOPPED)
-        log("INFO", "Stopped.")
+        // Stay in STOPPING until the interpreter confirms every thread of this bot is gone.
+        val survivors = awaitThreadsGone()
+        if (survivors > 0) {
+            val msg = "$survivors thread(s) of this bot did not exit (blocked in a native call); " +
+                "they are forced out when the call returns."
+            log("WARN", msg)
+            updateStatus(BotStatus.STOPPED, msg)
+        } else {
+            updateStatus(BotStatus.STOPPED)
+            log("INFO", "Stopped.")
+        }
+    }
+
+    /** Polls the interpreter until the bot has no live threads or [THREAD_CONFIRM_MS] passed; returns survivors. */
+    private suspend fun awaitThreadsGone(): Int {
+        val deadline = System.currentTimeMillis() + THREAD_CONFIRM_MS
+        var count = PythonRuntimeBridge.liveThreadCount(botId)
+        while (count > 0 && System.currentTimeMillis() < deadline) {
+            kotlinx.coroutines.delay(200L)
+            count = PythonRuntimeBridge.liveThreadCount(botId)
+        }
+        return count
     }
 
     override fun onNetworkAvailable() {
@@ -159,5 +179,10 @@ class PythonBotRunner(override val botId: String) : BotRunner {
     private fun log(level: String, text: String) {
         _status.value = _status.value.copy(lastLogLine = text)
         runCatching { logSink(level, text) }
+    }
+
+    private companion object {
+        /** Graceful wait + forced exit + verification in bot_host take about 4-5 s. */
+        const val THREAD_CONFIRM_MS = 7_000L
     }
 }

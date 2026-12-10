@@ -221,11 +221,7 @@ fun BotsScreen(
                             color = MaterialTheme.colorScheme.error
                         )
                     }
-                    Text(
-                        "Running overnight? On OnePlus/OxygenOS also disable \"Sleep standby optimization\" " +
-                            "(Settings > Battery) and allow auto-launch/background activity for this app.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                    BatteryOptimizationRow()
                     if (bots.isEmpty()) {
                         Text(
                             "No bots yet. Tap + to import a Python script or create a built-in Kotlin bot.",

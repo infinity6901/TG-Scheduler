@@ -184,7 +184,8 @@ jobs:
               printf '%s\tPASS\t0\t%s\n' "$id" "$desc" > "ci-status/${id}.tsv"
             else
               printf '%s\tFAIL\t%s\t%s\n' "$id" "$rc" "$desc" > "ci-status/${id}.tsv"
-              tail -n 60 "ci-logs/${id}.log" || true
+              grep -E '^e: ' "ci-logs/${id}.log" | head -n 40 || true
+    tail -n 60 "ci-logs/${id}.log" || true
             fi
           }
 

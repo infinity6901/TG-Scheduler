@@ -109,21 +109,7 @@ object BotManager {
             logBuffer.log(bot.id, "WARN", "Bot '${bot.name}' is disabled; not starting.")
             return false
         }
-        if (bot.engine == BotEngineType.PYTHON_SCRIPT) {
-            if (bot.pythonScriptFileName.isNullOrBlank()) {
-                logBuffer.log(bot.id, "ERROR", "No .py script imported for '${bot.name}'.")
-                return false
-            }
-        } else if (bot.engine == BotEngineType.KOTLIN_NATIVE) {
-            if (bot.botToken.isBlank()) {
-                logBuffer.log(bot.id, "ERROR", "Bot token is empty; cannot start '${bot.name}'.")
-                return false
-            }
-            if (bot.nativeModule == null) {
-                logBuffer.log(bot.id, "ERROR", "No native module selected for '${bot.name}'.")
-                return false
-            }
-        }
+        if (!hasValidEngineConfiguration(bot)) return false
 
         val runner = runnerFactory(bot)
         runner.onTerminated = { handleUnexpectedTermination(context, bot, workDir, runner) }
@@ -158,6 +144,31 @@ object BotManager {
             }
         }
         return true
+    }
+
+    private fun hasValidEngineConfiguration(bot: BotConfig): Boolean {
+        return when (bot.engine) {
+            BotEngineType.PYTHON_SCRIPT -> {
+                if (bot.pythonScriptFileName.isNullOrBlank()) {
+                    logBuffer.log(bot.id, "ERROR", "No .py script imported for '${bot.name}'.")
+                    false
+                } else true
+            }
+            BotEngineType.KOTLIN_NATIVE -> {
+                when {
+                    bot.botToken.isBlank() -> {
+                        logBuffer.log(bot.id, "ERROR", "Bot token is empty; cannot start '${bot.name}'.")
+                        false
+                    }
+                    bot.nativeModule == null -> {
+                        logBuffer.log(bot.id, "ERROR", "No native module selected for '${bot.name}'.")
+                        false
+                    }
+                    else -> true
+                }
+            }
+            BotEngineType.ACCOUNT_FORWARDER -> true
+        }
     }
 
     fun stop(botId: String) {

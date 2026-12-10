@@ -209,7 +209,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
             val lastSeen = state.lastSeen[chatId.toString()]
             val wanted: List<TdApi.Message> = when {
                 lastSeen != null -> {
-                    var cursor = lastSeen
+                    var cursor = checkNotNull(lastSeen)
                     while (true) {
                         val batch = fetchHistory(session, chatId, minIdExclusive = cursor, maxCount = CATCH_UP_MAX)
                         if (batch.isEmpty()) break

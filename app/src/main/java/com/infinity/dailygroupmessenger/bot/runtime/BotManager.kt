@@ -3,6 +3,7 @@ package com.infinity.dailygroupmessenger.bot.runtime
 import android.content.Context
 import com.infinity.dailygroupmessenger.bot.data.BotStore
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
+import com.infinity.dailygroupmessenger.bot.forwarder.AccountForwarderRunner
 import com.infinity.dailygroupmessenger.bot.model.BotEngineType
 import com.infinity.dailygroupmessenger.bot.model.BotLogLine
 import com.infinity.dailygroupmessenger.bot.model.BotRunState
@@ -48,6 +49,7 @@ object BotManager {
         when (bot.engine) {
             BotEngineType.PYTHON_SCRIPT -> PythonBotRunner(bot.id)
             BotEngineType.KOTLIN_NATIVE -> NativeBotRunner(bot.id)
+            BotEngineType.ACCOUNT_FORWARDER -> AccountForwarderRunner(bot.id)
         }
     }
 
@@ -101,7 +103,7 @@ object BotManager {
                 logBuffer.log(bot.id, "ERROR", "No .py script imported for '${bot.name}'.")
                 return false
             }
-        } else {
+        } else if (bot.engine == BotEngineType.KOTLIN_NATIVE) {
             if (bot.botToken.isBlank()) {
                 logBuffer.log(bot.id, "ERROR", "Bot token is empty; cannot start '${bot.name}'.")
                 return false

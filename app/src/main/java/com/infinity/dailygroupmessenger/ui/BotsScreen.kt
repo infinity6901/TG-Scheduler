@@ -67,7 +67,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.infinity.dailygroupmessenger.bot.data.HeartbeatMode
 import com.infinity.dailygroupmessenger.bot.data.WakeLockMode
+import com.infinity.dailygroupmessenger.bot.forwarder.ForwarderConfig
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
+import com.infinity.dailygroupmessenger.data.ConfigStore
 import com.infinity.dailygroupmessenger.bot.model.BotEngineType
 import com.infinity.dailygroupmessenger.bot.model.BotStatus
 import com.infinity.dailygroupmessenger.bot.model.CleanCopyConfig
@@ -265,14 +267,15 @@ fun BotsScreen(
                     Text("Choose how this bot should run:", style = MaterialTheme.typography.bodyMedium)
                     listOf(
                         "Import Python Bot" to "Stdlib-only .py script via the embedded Python engine.",
-                        "Create Native Kotlin Bot" to "Built-in module: join approver, clean copy, queue poster, keyword responder."
+                        "Create Native Kotlin Bot" to "Built-in module: join approver, clean copy, queue poster, keyword responder.",
+                        "Create Channel Forwarder" to "Forwards new channel posts as your logged-in account, e.g. into your queue poster bot."
                     ).forEach { (title, subtitle) ->
                         Card(
                             onClick = {
-                                val engine = if (title.startsWith("Import")) {
-                                    BotEngineType.PYTHON_SCRIPT
-                                } else {
-                                    BotEngineType.KOTLIN_NATIVE
+                                val engine = when {
+                                    title.startsWith("Import") -> BotEngineType.PYTHON_SCRIPT
+                                    title.contains("Forwarder") -> BotEngineType.ACCOUNT_FORWARDER
+                                    else -> BotEngineType.KOTLIN_NATIVE
                                 }
                                 showEngineChoice = false
                                 editorBot = BotConfig(name = "", engine = engine)
@@ -361,10 +364,10 @@ private fun BotCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        if (bot.engine == BotEngineType.PYTHON_SCRIPT) {
-                            ENGINE_PYTHON_LABEL
-                        } else {
-                            "$ENGINE_NATIVE_LABEL · ${moduleLabel(bot.nativeModule)}"
+                        when (bot.engine) {
+                            BotEngineType.PYTHON_SCRIPT -> ENGINE_PYTHON_LABEL
+                            BotEngineType.ACCOUNT_FORWARDER -> "Channel Forwarder (your account)"
+                            BotEngineType.KOTLIN_NATIVE -> "$ENGINE_NATIVE_LABEL · ${moduleLabel(bot.nativeModule)}"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -475,6 +478,11 @@ private fun BotEditorDialog(
         mutableStateOf(NativeModules.decodeOr(bot.moduleConfigJson, KeywordResponderConfig.serializer(), KeywordResponderConfig()))
     }
 
+    var fwdCfg by remember {
+        mutableStateOf(NativeModules.decodeOr(bot.moduleConfigJson, ForwarderConfig.serializer(), ForwarderConfig()))
+    }
+    val fwdAccounts = remember { ConfigStore(ctx).loadConfig().accounts }
+
     var scriptName by remember { mutableStateOf(bot.pythonScriptFileName.orEmpty()) }
     var envText by remember {
         mutableStateOf(bot.envVars.entries.joinToString("\n") { (k, v) -> "$k=$v" })
@@ -527,6 +535,13 @@ private fun BotEditorDialog(
                 autoStartOnBoot = autoStart,
                 autoRestartOnCrash = autoRestart
             )
+            BotEngineType.ACCOUNT_FORWARDER -> bot.copy(
+                name = name.trim().ifBlank { "Channel Forwarder" },
+                botToken = "",
+                moduleConfigJson = NativeModules.encode(ForwarderConfig.serializer(), fwdCfg),
+                autoStartOnBoot = autoStart,
+                autoRestartOnCrash = autoRestart
+            )
             BotEngineType.KOTLIN_NATIVE -> bot.copy(
                 name = name.trim().ifBlank { moduleLabel(module) },
                 botToken = token.trim(),
@@ -553,7 +568,11 @@ private fun BotEditorDialog(
         title = {
             Text(
                 if (isNew) {
-                    if (bot.engine == BotEngineType.PYTHON_SCRIPT) "Import Python Bot" else "New Kotlin Bot"
+                    when (bot.engine) {
+                        BotEngineType.PYTHON_SCRIPT -> "Import Python Bot"
+                        BotEngineType.ACCOUNT_FORWARDER -> "New Channel Forwarder"
+                        BotEngineType.KOTLIN_NATIVE -> "New Kotlin Bot"
+                    }
                 } else {
                     "Edit Bot"
                 }
@@ -628,6 +647,91 @@ private fun BotEditorDialog(
                         item {
                             OutlinedButton(onClick = { envPicker.launch(arrayOf("*/*")) }) {
                                 Text("Import .env file")
+                            }
+                        }
+                    } else if (bot.engine == BotEngineType.ACCOUNT_FORWARDER) {
+                        item {
+                            Text(
+                                "Runs as one of your logged-in accounts and forwards new posts of the source " +
+                                    "channels (the account must have joined them) to the target. While a daily " +
+                                    "send or login needs the account, the forwarder pauses and then catches up.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        item {
+                            Text("Account", fontWeight = FontWeight.SemiBold)
+                            if (fwdAccounts.isEmpty()) {
+                                Text("No accounts yet: add and log in one in the Schedule tab.", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        item {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                fwdAccounts.forEach { acc ->
+                                    FilterChip(
+                                        selected = fwdCfg.accountId == acc.id,
+                                        onClick = { fwdCfg = fwdCfg.copy(accountId = acc.id) },
+                                        label = { Text(acc.name.ifBlank { acc.id.take(6) } + if (acc.authorized) "" else " (not logged in)") }
+                                    )
+                                }
+                            }
+                        }
+                        item {
+                            OutlinedTextField(
+                                value = fwdCfg.sources.joinToString("\n"),
+                                onValueChange = { raw ->
+                                    fwdCfg = fwdCfg.copy(sources = raw.lines().map { it.trim() }.filter { it.isNotEmpty() })
+                                },
+                                label = { Text("Source channels (one per line: @name or id)") },
+                                minLines = 2,
+                                maxLines = 5,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        item {
+                            OutlinedTextField(
+                                value = fwdCfg.target,
+                                onValueChange = { fwdCfg = fwdCfg.copy(target = it.trim()) },
+                                label = { Text("Target (@your_queue_bot, @channel or id)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        item {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(selected = fwdCfg.mediaOnly, onClick = { fwdCfg = fwdCfg.copy(mediaOnly = !fwdCfg.mediaOnly) }, label = { Text("Media only") })
+                                FilterChip(selected = fwdCfg.photosOnly, onClick = { fwdCfg = fwdCfg.copy(photosOnly = !fwdCfg.photosOnly) }, label = { Text("Photos only") })
+                                FilterChip(selected = fwdCfg.skipForwards, onClick = { fwdCfg = fwdCfg.copy(skipForwards = !fwdCfg.skipForwards) }, label = { Text("Skip forwarded") })
+                                FilterChip(selected = fwdCfg.skipLinks, onClick = { fwdCfg = fwdCfg.copy(skipLinks = !fwdCfg.skipLinks) }, label = { Text("Skip links") })
+                                FilterChip(selected = fwdCfg.skipButtons, onClick = { fwdCfg = fwdCfg.copy(skipButtons = !fwdCfg.skipButtons) }, label = { Text("Skip buttons") })
+                                FilterChip(selected = fwdCfg.dropAuthor, onClick = { fwdCfg = fwdCfg.copy(dropAuthor = !fwdCfg.dropAuthor) }, label = { Text("No forward header") })
+                                FilterChip(selected = fwdCfg.dryRun, onClick = { fwdCfg = fwdCfg.copy(dryRun = !fwdCfg.dryRun) }, label = { Text("Dry run") })
+                            }
+                        }
+                        item {
+                            OutlinedTextField(
+                                value = fwdCfg.skipWords.joinToString(", "),
+                                onValueChange = { raw ->
+                                    fwdCfg = fwdCfg.copy(skipWords = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() })
+                                },
+                                label = { Text("Skip posts containing (comma separated)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        item {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                IntField(
+                                    value = fwdCfg.forwardDelaySec,
+                                    label = "Delay (s)",
+                                    modifier = Modifier.weight(1f),
+                                    onValue = { fwdCfg = fwdCfg.copy(forwardDelaySec = it.coerceIn(0, 600)) }
+                                )
+                                IntField(
+                                    value = fwdCfg.backfillOnStart,
+                                    label = "Backfill last N on start",
+                                    modifier = Modifier.weight(1f),
+                                    onValue = { fwdCfg = fwdCfg.copy(backfillOnStart = it.coerceIn(0, 500)) }
+                                )
                             }
                         }
                     } else {

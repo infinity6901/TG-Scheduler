@@ -177,7 +177,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refresh()
 
         bgScope.launch {
-            AccountLocks.of(accountId).withLock {
+            AccountLocks.requestYield(accountId)
+            try {
+                AccountLocks.of(accountId).withLock {
                 if (acc.authorized && apiId != 0 && apiHash.isNotBlank()) {
                     val session = TdAccountSession(
                         baseDir = store.tdlibDirFor(accountId),
@@ -198,6 +200,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 store.wipeSessionFiles(accountId)
+                }
+            } finally {
+                AccountLocks.releaseYield(accountId)
             }
         }
     }
@@ -209,7 +214,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         for (removedId in outcome.removedAccountIds) {
             scheduler.cancelForAccount(removedId)
             store.removeState(removedId)
-            bgScope.launch { AccountLocks.of(removedId).withLock { store.wipeSessionFiles(removedId) } }
+            bgScope.launch {
+                AccountLocks.requestYield(removedId)
+                try {
+                    AccountLocks.of(removedId).withLock { store.wipeSessionFiles(removedId) }
+                } finally {
+                    AccountLocks.releaseYield(removedId)
+                }
+            }
         }
         scheduler.scheduleAll(forceRepick = false)
         refresh()
@@ -238,10 +250,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             // Never open a second TDLib client on the same directory (e.g. while a scheduled run is active).
             var locked = false
-            val deadline = System.currentTimeMillis() + 20_000L
-            while (!locked && System.currentTimeMillis() < deadline) {
-                locked = mutex.tryLock(owner)
-                if (!locked) delay(500L)
+            val deadline = System.currentTimeMillis() + 45_000L
+            // A running channel forwarder holds the account open; ask it to hand it over.
+            AccountLocks.requestYield(acc.id)
+            try {
+                while (!locked && System.currentTimeMillis() < deadline) {
+                    locked = mutex.tryLock(owner)
+                    if (!locked) delay(500L)
+                }
+            } finally {
+                AccountLocks.releaseYield(acc.id)
             }
             if (!locked) {
                 _loginDialog.value = _loginDialog.value?.copy(

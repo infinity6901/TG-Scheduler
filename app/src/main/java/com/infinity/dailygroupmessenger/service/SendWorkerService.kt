@@ -83,21 +83,27 @@ class SendWorkerService : Service() {
         val name = store.loadConfig().accounts.firstOrNull { it.id == accountId }?.name ?: return
 
         val mutex = AccountLocks.of(accountId)
-        val deadline = System.currentTimeMillis() + LOCK_WAIT_MS
-        var locked = mutex.tryLock()
-        while (!locked && System.currentTimeMillis() < deadline) {
-            delay(1_000L)
-            locked = mutex.tryLock()
-        }
-        if (!locked) {
-            store.appendLog(name, "Account is busy (login in progress).", "WARN")
-            if (!manual) retryOrGiveUp(store, scheduler, accountId, name, runDay, "Account busy", failedCount = 0)
-            return
-        }
+        // Ask a running channel forwarder to close its client and hand the account over.
+        AccountLocks.requestYield(accountId)
         try {
-            runLocked(store, scheduler, accountId, runDay, manual)
+            val deadline = System.currentTimeMillis() + LOCK_WAIT_MS
+            var locked = mutex.tryLock()
+            while (!locked && System.currentTimeMillis() < deadline) {
+                delay(1_000L)
+                locked = mutex.tryLock()
+            }
+            if (!locked) {
+                store.appendLog(name, "Account is busy (login in progress).", "WARN")
+                if (!manual) retryOrGiveUp(store, scheduler, accountId, name, runDay, "Account busy", failedCount = 0)
+                return
+            }
+            try {
+                runLocked(store, scheduler, accountId, runDay, manual)
+            } finally {
+                mutex.unlock()
+            }
         } finally {
-            mutex.unlock()
+            AccountLocks.releaseYield(accountId)
         }
     }
 

@@ -52,6 +52,13 @@ class TdAccountSession(
 
     private val closedSignal = CompletableDeferred<Unit>()
 
+    /** Receives every update this class does not handle itself (e.g. new messages). Set before [start]. */
+    @Volatile
+    var updateListener: ((TdApi.Object) -> Unit)? = null
+
+    /** Completes when TDLib reports the client closed (logout, close or an unrecoverable error). */
+    val closed: Boolean get() = closedSignal.isCompleted
+
     /** Final result per temporary message id (the id returned by SendMessage). */
     private val outcomes = ConcurrentHashMap<Long, SendOutcome>()
 
@@ -77,7 +84,7 @@ class TdAccountSession(
                 outcomes[obj.oldMessageId] = SendOutcome(true, null)
             is TdApi.UpdateMessageSendFailed ->
                 outcomes[obj.oldMessageId] = SendOutcome(false, obj.error.message)
-            else -> Unit
+            else -> updateListener?.invoke(obj)
         }
     }
 

@@ -6,7 +6,10 @@ import java.util.UUID
 @Serializable
 enum class BotEngineType {
     PYTHON_SCRIPT,
-    KOTLIN_NATIVE
+    KOTLIN_NATIVE,
+
+    /** Forwards channel posts as the user's own logged-in Telegram account (TDLib). */
+    ACCOUNT_FORWARDER
 }
 
 @Serializable

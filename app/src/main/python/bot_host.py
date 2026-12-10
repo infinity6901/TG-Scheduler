@@ -14,6 +14,7 @@ User scripts are executed with ``__name__ == "__main__"`` so both plain top-leve
 ``if __name__ == "__main__":`` entry points work.
 """
 
+import builtins
 import json
 import os
 import socket
@@ -30,6 +31,14 @@ _io_installed = False
 _socket_timeout_set = False
 
 HARD_STOP_DELAY_SEC = 2.0
+FORCE_EXIT_VERIFY_SEC = 2.0
+
+# bot_id -> cooperative stop Event, visible to the bot script and every thread it spawns as
+# ``builtins._BOT_STOP_EVENTS[bot_id]`` (set first when Stop is requested).
+if not hasattr(builtins, "_BOT_STOP_EVENTS"):
+    builtins._BOT_STOP_EVENTS = {}
+_thread_hook_installed = False
+_start_lock = threading.Lock()  # serialises "no old instance alive" check + registration
 DEFAULT_SOCKET_TIMEOUT_SEC = 35.0
 
 
@@ -250,6 +259,11 @@ def _current_env():
 
 def _should_stop():
     event = getattr(_tls, "stop_event", None)
+    if event is None:
+        # Child thread spawned by a bot: resolve its bot through the _bot_id tag.
+        bot_id = getattr(threading.current_thread(), "_bot_id", None)
+        if bot_id is not None:
+            event = builtins._BOT_STOP_EVENTS.get(bot_id)
     return bool(event is not None and event.is_set())
 
 
@@ -302,6 +316,122 @@ def _register(bot_object):
 # Run / stop
 # --------------------------------------------------------------------------------------------
 
+# --------------------------------------------------------------------------------------------
+# Per-bot thread tracking
+# --------------------------------------------------------------------------------------------
+
+def _install_thread_hook():
+    """Tags every Thread with the ``_bot_id`` of the thread that created it (once per process)."""
+    global _thread_hook_installed
+    if _thread_hook_installed:
+        return
+    original_init = threading.Thread.__init__
+
+    def tagged_init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        try:
+            self._bot_id = getattr(threading.current_thread(), "_bot_id", None)
+        except Exception:
+            self._bot_id = None
+
+    tagged_init.__wrapped__ = original_init
+    threading.Thread.__init__ = tagged_init
+    _thread_hook_installed = True
+
+
+def _untagged_thread(**kwargs):
+    """A helper thread that must never be counted (or killed) as part of a bot."""
+    thread = threading.Thread(**kwargs)
+    thread._bot_id = None
+    return thread
+
+
+def _live_idents(bot_id, exclude_ident=None):
+    """Idents of every still-running thread of ``bot_id``: its run threads plus spawned children."""
+    idents = set()
+    with _lock:
+        for entry in _bots.get(bot_id, ()):
+            if entry.get("alive"):
+                idents.add(entry["thread_id"])
+    dummy = getattr(threading, "_DummyThread", ())
+    for thread in threading.enumerate():
+        # Run threads are Java-created (dummy) threads whose liveness is tracked by their entry.
+        if isinstance(thread, dummy) or getattr(thread, "_bot_id", None) != bot_id:
+            continue
+        try:
+            if thread.is_alive() and thread.ident is not None:
+                idents.add(thread.ident)
+        except Exception:
+            pass
+    if exclude_ident is not None:
+        idents.discard(exclude_ident)
+    return idents
+
+
+def _wait_until_gone(bot_id, timeout, exclude_ident=None):
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        if not _live_idents(bot_id, exclude_ident):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
+def _force_exit_all(bot_id, exclude_ident=None):
+    """Injects SystemExit into every remaining thread of the bot; returns the injected count."""
+    idents = _live_idents(bot_id, exclude_ident)
+    for ident in idents:
+        _inject_async_exit(ident)
+    return len(idents)
+
+
+def _bot_sink(bot_id):
+    with _lock:
+        for entry in _bots.get(bot_id, ()):
+            if entry.get("sink") is not None:
+                return entry["sink"]
+    return None
+
+
+def _warn(bot_id, sink, text):
+    sink = sink or _bot_sink(bot_id)
+    if sink is not None:
+        try:
+            sink.log("WARN", text)
+            return
+        except Exception:
+            pass
+    try:
+        sys.stderr.write("[WARN] %s\n" % text)
+    except Exception:
+        pass
+
+
+def _shutdown_bot(bot_id, delay, sink, exclude_ident=None):
+    """Graceful wait, then SystemExit into all leftovers, then verify. True when all are gone."""
+    if _wait_until_gone(bot_id, delay, exclude_ident):
+        return True
+    forced = _force_exit_all(bot_id, exclude_ident)
+    _warn(bot_id, sink, "Stop timeout elapsed; forced %d thread(s) of this bot to exit." % forced)
+    if _wait_until_gone(bot_id, FORCE_EXIT_VERIFY_SEC, exclude_ident):
+        return True
+    _warn(
+        bot_id,
+        sink,
+        "%d thread(s) of this bot survived forced exit (likely blocked in native code); "
+        "they will die when the blocking call returns." % len(_live_idents(bot_id, exclude_ident)),
+    )
+    return False
+
+
+def _stop_delay():
+    try:
+        return float(os.getenv("BOT_HARD_STOP_DELAY", HARD_STOP_DELAY_SEC))
+    except Exception:
+        return HARD_STOP_DELAY_SEC
+
+
 def _safe_stop(bot_object, sink):
     if sink is not None:
         _tls.sink = sink
@@ -325,14 +455,6 @@ def _inject_async_exit(thread_id):
         pass
 
 
-def _hard_stop_later(entries, delay):
-    time.sleep(max(0.05, delay))
-    for entry in entries:
-        if entry.get("alive"):
-            _inject_async_exit(entry["thread_id"])
-            _log_entry(entry, "WARN", "Stop timeout elapsed; forced the script to exit.")
-
-
 def _log_entry(entry, level, text):
     sink = entry.get("sink")
     if sink is not None:
@@ -344,24 +466,33 @@ def _log_entry(entry, level, text):
 
 
 def stop_bot(bot_id):
-    """Signals the bot to stop; forces the script out if it ignores the cooperative stop."""
+    """Signals the bot to stop; forces every thread it owns out if it ignores the cooperative stop."""
     with _lock:
         entries = list(_bots.get(bot_id, ()))
-    if not entries:
+    cooperative = builtins._BOT_STOP_EVENTS.get(bot_id)
+    if not entries and not _live_idents(bot_id, threading.get_ident()):
         return False
+    # 1. Cooperative signal first.
+    if cooperative is not None:
+        cooperative.set()
     for entry in entries:
         entry["event"].set()
+    for entry in entries:
         bot_object = entry.get("obj")
         if bot_object is not None and hasattr(bot_object, "stop"):
-            threading.Thread(
+            _untagged_thread(
                 target=_safe_stop, args=(bot_object, entry.get("sink")), daemon=True
             ).start()
-    try:
-        delay = float(os.getenv("BOT_HARD_STOP_DELAY", HARD_STOP_DELAY_SEC))
-    except Exception:
-        delay = HARD_STOP_DELAY_SEC
+    # 2./3. Graceful wait, then SystemExit into all remaining threads, then verify.
+    sink = entries[0].get("sink") if entries else None
+    delay = _stop_delay()
     if delay > 0:
-        threading.Thread(target=_hard_stop_later, args=(entries, delay), daemon=True).start()
+        _untagged_thread(
+            target=_shutdown_bot,
+            args=(bot_id, delay, sink, None),
+            name="bot-stop-%s" % bot_id,
+            daemon=True,
+        ).start()
     return True
 
 
@@ -378,16 +509,43 @@ def run_bot(bot_id, script_path, env_json, work_dir_arg, data_dir_arg, extra_dir
     env["BOT_DATA_DIR"] = data_dir_arg or env.get("BOT_DATA_DIR", "")
     env["BOT_EXTRA_DIR"] = extra_dir or env.get("BOT_EXTRA_DIR", "")
 
+    _install_thread_hook()
+    me = threading.get_ident()
     stop_event = threading.Event()
     entry = {
         "event": stop_event,
         "obj": None,
         "sink": sink,
-        "thread_id": threading.get_ident(),
+        "thread_id": me,
         "alive": True,
     }
-    with _lock:
-        _bots.setdefault(bot_id, []).append(entry)
+    with _start_lock:
+        # Never let two instances of the same bot run at once (e.g. double Telegram polling):
+        # make sure the previous instance and all of its child threads are really gone first.
+        if _live_idents(bot_id, me):
+            _warn(bot_id, sink, "Previous instance still running; stopping it before restart.")
+            old_event = builtins._BOT_STOP_EVENTS.get(bot_id)
+            if old_event is not None:
+                old_event.set()
+            with _lock:
+                for old in _bots.get(bot_id, ()):
+                    old["event"].set()
+                    old_obj = old.get("obj")
+                    if old_obj is not None and hasattr(old_obj, "stop"):
+                        _untagged_thread(
+                            target=_safe_stop, args=(old_obj, old.get("sink")), daemon=True
+                        ).start()
+            if not _shutdown_bot(bot_id, _stop_delay(), sink, me):
+                raise RuntimeError(
+                    "Refusing to start bot %s: a previous instance is still running." % bot_id
+                )
+        builtins._BOT_STOP_EVENTS[bot_id] = stop_event
+        with _lock:
+            _bots.setdefault(bot_id, []).append(entry)
+
+    current = threading.current_thread()
+    previous_thread_tag = getattr(current, "_bot_id", None)
+    current._bot_id = bot_id
 
     previous_overlay = getattr(_tls, "env_overlay", None)
     previous_sink = getattr(_tls, "sink", None)
@@ -431,6 +589,11 @@ def run_bot(bot_id, script_path, env_json, work_dir_arg, data_dir_arg, extra_dir
         raise
     finally:
         entry["alive"] = False
+        # The run thread is pooled by Kotlin: never leave it tagged for the next bot.
+        try:
+            current._bot_id = previous_thread_tag
+        except Exception:
+            pass
         # Paths are intentionally kept in sys.path: removing them here would break another bot
         # that is still running concurrently (sys.path is process-global). Entries are small and
         # de-duplicated on the next start.
@@ -453,3 +616,6 @@ def run_bot(bot_id, script_path, env_json, work_dir_arg, data_dir_arg, extra_dir
                     pass
                 if not runs:
                     _bots.pop(bot_id, None)
+        # Only drop the shared stop event if it is still ours (a newer run may have replaced it).
+        if builtins._BOT_STOP_EVENTS.get(bot_id) is stop_event and not _live_idents(bot_id, me):
+            builtins._BOT_STOP_EVENTS.pop(bot_id, None)

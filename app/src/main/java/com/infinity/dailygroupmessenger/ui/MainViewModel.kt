@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.infinity.dailygroupmessenger.data.ConfigStore
 import com.infinity.dailygroupmessenger.model.AccountConfig
 import com.infinity.dailygroupmessenger.model.AccountState
+import com.infinity.dailygroupmessenger.model.BotConfig
 import com.infinity.dailygroupmessenger.model.AppConfig
 import com.infinity.dailygroupmessenger.model.LogEntry
 import com.infinity.dailygroupmessenger.receiver.DailyAlarmReceiver
@@ -102,12 +103,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         groupsText: String,
         shuffleGroups: Boolean,
         minDelaySec: Int,
-        maxDelaySec: Int
+        maxDelaySec: Int,
+        dailyBotToken: String
     ) {
         val groups = groupsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val minD = minDelaySec.coerceAtLeast(0)
         val maxD = maxDelaySec.coerceAtLeast(minD)
+        val token = dailyBotToken.trim()
         store.updateConfig {
+            val bots = if (it.bots.isEmpty()) {
+                it.bots
+            } else {
+                it.bots.mapIndexed { index, bot ->
+                    if (index == 0) bot.copy(token = token) else bot
+                }
+            }
             it.copy(
                 defaultApiId = apiId,
                 defaultApiHash = apiHash.trim(),
@@ -117,7 +127,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 groups = groups,
                 shuffleGroups = shuffleGroups,
                 minDelayBetweenGroupsSec = minD,
-                maxDelayBetweenGroupsSec = maxD
+                maxDelayBetweenGroupsSec = maxD,
+                bots = bots
             )
         }
         scheduler.scheduleAll(forceRepick = true)

@@ -54,6 +54,15 @@ object PythonRuntimeBridge {
         )
     }
 
+    /** Threads of this bot that are still alive in the shared interpreter (0 when none or Python is off). */
+    fun liveThreadCount(botId: String): Int = runCatching {
+        if (Python.isStarted()) {
+            Python.getInstance().getModule("bot_host").callAttr("live_thread_count", botId).toInt()
+        } else {
+            0
+        }
+    }.getOrDefault(0)
+
     /** Best-effort stop signal; safe to call when the bot was never started. */
     fun stopScript(botId: String) {
         runCatching {

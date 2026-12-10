@@ -98,6 +98,12 @@ class BotHostThreadTest(unittest.TestCase):
         t.join(3)
         self.assertFalse(any("forced" in x[1] for x in sink.lines))
 
+    def test_live_thread_count_reaches_zero_after_stop(self):
+        t, _, _ = start("cnt", write(UNCOOPERATIVE))
+        self.assertTrue(wait_for(lambda: bot_host.live_thread_count("cnt") == 4))
+        bot_host.stop_bot("cnt")
+        self.assertTrue(wait_for(lambda: bot_host.live_thread_count("cnt") == 0))
+
     def test_other_bots_untouched(self):
         t1, _, _ = start("a", write(UNCOOPERATIVE))
         t2, _, _ = start("b", write(UNCOOPERATIVE))

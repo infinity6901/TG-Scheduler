@@ -382,6 +382,9 @@ private fun ScheduleTab(
         mutableStateOf(if (config.defaultApiId == 0) "" else config.defaultApiId.toString())
     }
     var apiHash by rememberSaveable(config.defaultApiHash) { mutableStateOf(config.defaultApiHash) }
+    var botApiToken by rememberSaveable(config.bots.firstOrNull()?.token.orEmpty()) {
+        mutableStateOf(config.bots.firstOrNull()?.token.orEmpty())
+    }
     var windowStart by rememberSaveable(config.windowStart) { mutableStateOf(config.windowStart) }
     var windowEnd by rememberSaveable(config.windowEnd) { mutableStateOf(config.windowEnd) }
     var message by rememberSaveable(config.message) { mutableStateOf(config.message) }
@@ -529,6 +532,25 @@ private fun ScheduleTab(
         }
 
         Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Bot API Token", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Stored in this device's app config. It is not compiled into the APK.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = botApiToken,
+                    onValueChange = { botApiToken = it },
+                    label = { Text("Token from @BotFather") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Default Message & Groups", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 OutlinedTextField(
@@ -561,7 +583,8 @@ private fun ScheduleTab(
                     groupsText = groups,
                     shuffleGroups = shuffleGroups,
                     minDelaySec = minDelay.toIntOrNull() ?: 3,
-                    maxDelaySec = maxDelay.toIntOrNull() ?: 8
+                    maxDelaySec = maxDelay.toIntOrNull() ?: 8,
+                    dailyBotToken = botApiToken
                 )
                 Toast.makeText(ctx, "Saved & randomized schedules", Toast.LENGTH_SHORT).show()
             }

@@ -50,7 +50,7 @@ android {
         // Env-driven per-bot defaults: each bot instance = its own build/run environment.
         //   DAILY_BOT_PAUSED, DAILY_BOT_SHUFFLE_GROUPS, DAILY_BOT_API_ID, DAILY_BOT_MIN_DELAY_BETWEEN_GROUPS_SEC,
         //   DAILY_BOT_MAX_DELAY_BETWEEN_GROUPS_SEC, DAILY_BOT_API_HASH, DAILY_BOT_WINDOW_START, DAILY_BOT_WINDOW_END,
-        //   DAILY_BOT_MESSAGE, DAILY_BOT_GROUPS, DAILY_BOT_TOKEN, DAILY_BOT_ENABLED
+        //   DAILY_BOT_MESSAGE, DAILY_BOT_GROUPS, DAILY_BOT_ENABLED
         buildConfigField("boolean", "DAILY_BOT_PAUSED", (System.getenv("DAILY_BOT_PAUSED")?.toBooleanStrictOrNull() ?: false).toString())
         buildConfigField("boolean", "DAILY_BOT_SHUFFLE_GROUPS", (System.getenv("DAILY_BOT_SHUFFLE_GROUPS")?.toBooleanStrictOrNull() ?: false).toString())
         buildConfigField("int", "DAILY_BOT_API_ID", (System.getenv("DAILY_BOT_API_ID")?.toIntOrNull() ?: 0).toString())
@@ -61,7 +61,6 @@ android {
         buildConfigField("String", "DAILY_BOT_WINDOW_END", javaStringLiteral(System.getenv("DAILY_BOT_WINDOW_END") ?: "21:00"))
         buildConfigField("String", "DAILY_BOT_MESSAGE", javaStringLiteral(System.getenv("DAILY_BOT_MESSAGE") ?: ""))
         buildConfigField("String", "DAILY_BOT_GROUPS", javaStringLiteral(System.getenv("DAILY_BOT_GROUPS") ?: ""))
-        buildConfigField("String", "DAILY_BOT_TOKEN", javaStringLiteral(System.getenv("DAILY_BOT_TOKEN") ?: ""))
         buildConfigField("boolean", "DAILY_BOT_ENABLED", (System.getenv("DAILY_BOT_ENABLED")?.toBooleanStrictOrNull() ?: true).toString())
     }
 

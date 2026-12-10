@@ -28,13 +28,12 @@ The workflow (Gradle wrapper is validated and used) runs Gate 1 (compile, manife
 
 ## Multiple Bots (fully configurable, separate env per bot)
 
-Each bot instance is a fully self-contained scheduled Telegram bot configured through its own environment (the Android equivalent of a per-bot `.env` file). The app reads its defaults from the `DAILY_BOT_*` Gradle build environment, so **one APK build per bot = one fully configured bot**:
+Non-secret defaults can be supplied through the `DAILY_BOT_*` Gradle build environment. Enter the Bot API token in the Schedule tab after installing the app; the token is stored in the device config and is not compiled into the APK:
 
 | Env var | Meaning | Default (env unset) |
 |---|---|---|
 | `DAILY_BOT_PAUSED` | Master pause switch for this bot | `false` |
 | `DAILY_BOT_ENABLED` | Master enable switch for this bot | `true` |
-| `DAILY_BOT_TOKEN` | Telegram Bot API token (backend host bots are token-based). **It is compiled into the APK and can be extracted by anyone who gets the APK; never share a build containing a live token.** | `` |
 | `DAILY_BOT_API_ID` | Telegram API ID | `0` |
 | `DAILY_BOT_API_HASH` | Telegram API hash | `` |
 | `DAILY_BOT_WINDOW_START` | Daily send window start (`HH:MM`, `24:00`) | `09:00` |
@@ -45,12 +44,11 @@ Each bot instance is a fully self-contained scheduled Telegram bot configured th
 | `DAILY_BOT_MIN_DELAY_BETWEEN_GROUPS_SEC` | Min delay between group sends | `3` |
 | `DAILY_BOT_MAX_DELAY_BETWEEN_GROUPS_SEC` | Max delay between group sends | `8` |
 
-A fresh install (no saved `messenger_config.json`) runs the bot defined by the current build's environment; saved per-device configs keep working unchanged.
+A fresh install (no saved `messenger_config.json`) uses non-secret defaults from the current build environment. Enter the Bot API token in the Schedule tab and save; existing saved configs keep working unchanged.
 
-To run several bots: build the app once per bot with its own environment, e.g.
+For a scheduled Bot API sender, install the app, enter the bot token in the Schedule tab, configure the message and groups, then save. You can still use build-time environment variables for non-secret defaults, for example:
 
 ```bash
-DAILY_BOT_TOKEN="123456:ABC-your-bot-token" \
 DAILY_BOT_GROUPS="111222333,444555666" \
 DAILY_BOT_MESSAGE="Daily motivation {date}" \
 DAILY_BOT_WINDOW_START="08:00" \

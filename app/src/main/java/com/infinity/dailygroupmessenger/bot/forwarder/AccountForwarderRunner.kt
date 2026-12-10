@@ -208,8 +208,25 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         for ((chatId, ref) in sources) {
             val lastSeen = state.lastSeen[chatId.toString()]
             val wanted: List<TdApi.Message> = when {
-                lastSeen != null -> fetchHistory(session, chatId, minIdExclusive = lastSeen, maxCount = CATCH_UP_MAX)
-                    .also { if (it.size >= CATCH_UP_MAX) log("WARN", "Backlog of $ref exceeds $CATCH_UP_MAX posts; older ones were skipped.") }
+                lastSeen != null -> {
+                    var cursor = lastSeen
+                    while (true) {
+                        val batch = fetchHistory(session, chatId, minIdExclusive = cursor, maxCount = CATCH_UP_MAX)
+                        if (batch.isEmpty()) break
+                        state = processUnits(
+                            session,
+                            cfg,
+                            targetId,
+                            ForwardGrouping.group(batch, { it.id }, { it.mediaAlbumId }),
+                            state,
+                            statePath
+                        )
+                        val newest = batch.last().id
+                        if (batch.size < CATCH_UP_MAX || newest <= cursor) break
+                        cursor = newest
+                    }
+                    emptyList()
+                }
                 cfg.backfillOnStart > 0 -> fetchHistory(session, chatId, 0L, cfg.backfillOnStart)
                 else -> {
                     // First start: begin with new posts only, remember where "now" is.

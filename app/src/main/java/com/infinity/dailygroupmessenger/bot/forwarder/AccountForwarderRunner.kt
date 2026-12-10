@@ -62,9 +62,9 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         val ctx = context ?: throw IllegalArgumentException("Android context is required")
         val cfg = runCatching { json.decodeFromString(ForwarderConfig.serializer(), config.moduleConfigJson) }
             .getOrElse { throw IllegalArgumentException("Forwarder settings are unreadable: ${it.message}") }
-        if (cfg.accountId.isBlank()) throw IllegalArgumentException("Choose the account to forward with")
-        if (cfg.sources.isEmpty()) throw IllegalArgumentException("Add at least one source channel")
-        if (cfg.target.isBlank()) throw IllegalArgumentException("Set the target (e.g. your queue poster bot)")
+        require(cfg.accountId.isNotBlank()) { "Choose the account to forward with" }
+        require(cfg.sources.isNotEmpty()) { "Add at least one source channel" }
+        require(cfg.target.isNotBlank()) { "Set the target (e.g. your queue poster bot)" }
 
         stopping = false
         _status.value = BotRunState(botId = botId, status = BotStatus.STARTING)
@@ -188,8 +188,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         val res = if (numeric != null) {
             session.sendRequest(TdApi.GetChat(numeric))
         } else {
-            val username = ref.removePrefix("https://t.me/").removePrefix("http://t.me/")
-                .removePrefix("t.me/").removePrefix("@").trim('/')
+            val username = ref.replace(TME_PREFIX, "").removePrefix("@").trim('/')
             session.sendRequest(TdApi.SearchPublicChat(username))
         }
         return (res as? TdApi.Chat)?.id
@@ -278,29 +277,36 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
                 _status.value = _status.value.copy(status = BotStatus.RECONNECTING)
                 return
             }
-            if (session.closed) throw IllegalStateException("Telegram session closed unexpectedly")
+            check(!session.closed) { "Telegram session closed unexpectedly" }
 
             val msg = withTimeoutOrNull(1_000L) { incoming.receiveCatching().getOrNull() }
             val now = System.currentTimeMillis()
             if (msg != null && sources.containsKey(msg.chatId)) {
                 if (msg.mediaAlbumId != 0L) {
-                    val p = albums.getOrPut(msg.mediaAlbumId) { Pending(msg.chatId, now) }
-                    p.messages.add(msg)
-                    p.lastMs = now
+                    bufferAlbumPart(albums, msg, now)
                 } else {
                     state = processUnits(session, cfg, targetId, listOf(listOf(msg)), state, statePath)
                 }
             }
-            val ready = albums.filterValues { now - it.lastMs >= ALBUM_IDLE_MS }
-            if (ready.isNotEmpty()) {
-                ready.keys.forEach { albums.remove(it) }
-                val units = ready.values.map { p -> p.messages.sortedBy { it.id } }
-                state = processUnits(session, cfg, targetId, units, state, statePath)
-            }
+            val units = takeReadyAlbums(albums, now)
+            if (units.isNotEmpty()) state = processUnits(session, cfg, targetId, units, state, statePath)
             if (_status.value.status == BotStatus.RECONNECTING) {
                 _status.value = _status.value.copy(status = BotStatus.RUNNING)
             }
         }
+    }
+
+    private fun bufferAlbumPart(albums: MutableMap<Long, Pending>, msg: TdApi.Message, now: Long) {
+        val p = albums.getOrPut(msg.mediaAlbumId) { Pending(msg.chatId, now) }
+        p.messages.add(msg)
+        p.lastMs = now
+    }
+
+    /** Removes albums that stopped receiving parts and returns them as forwarding units. */
+    private fun takeReadyAlbums(albums: MutableMap<Long, Pending>, now: Long): List<List<TdApi.Message>> {
+        val ready = albums.filterValues { now - it.lastMs >= ALBUM_IDLE_MS }
+        ready.keys.forEach { albums.remove(it) }
+        return ready.values.map { p -> p.messages.sortedBy { it.id } }
     }
 
     // ---- filtering + forwarding -----------------------------------------------------------------
@@ -422,5 +428,6 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
 
     companion object {
         const val ALBUM_IDLE_MS = 2_500L
+        private val TME_PREFIX = Regex("^(?:https?:)?(?://)?t\\.me/", RegexOption.IGNORE_CASE)
     }
 }

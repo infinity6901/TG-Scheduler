@@ -66,7 +66,7 @@ class ForwarderModelsTest {
         s = s.withLastSeen(7, 5) // never moves backwards
         assertEquals(11L, s.lastSeen["7"])
         s = s.markHandled(7, (1L..6_000L).toList())
-        assertEquals(ForwarderState.MAX_HANDLED_PER_CHAT, s.handled["7"]!!.size)
+        assertEquals(ForwarderState.MAX_HANDLED_PER_CHAT, s.handled.getValue("7").size)
         assertEquals(6_000L, s.lastSeen["7"])
     }
 

@@ -254,7 +254,10 @@ def _install_io():
 # --------------------------------------------------------------------------------------------
 
 def _current_env():
-    return _tls.env_overlay or {}
+    overlay = getattr(_tls, "env_overlay", None)
+    if overlay:
+        return overlay
+    return getattr(threading.current_thread(), "_bot_env", {}) or {}
 
 
 def _should_stop():
@@ -294,11 +297,20 @@ def should_stop():
 
 
 def data_dir():
-    return _current_env().get("BOT_DATA_DIR", "")
+    return _current_env().get("BOT_DATA_DIR", "bot://data/")
 
 
 def work_dir():
-    return _current_env().get("BOT_WORK_DIR", "")
+    return _current_env().get("BOT_WORK_DIR", "bot://work/")
+
+
+def _current_bridge():
+    bridge = getattr(_tls, "host_bridge", None)
+    if bridge is None:
+        bridge = getattr(threading.current_thread(), "_bot_host_bridge", None)
+    if bridge is None:
+        raise RuntimeError("Host capability bridge is unavailable outside a running bot")
+    return bridge
 
 
 def log(text, level="INFO"):
@@ -330,7 +342,13 @@ def _install_thread_hook():
     def tagged_init(self, *args, **kwargs):
         original_init(self, *args, **kwargs)
         try:
-            self._bot_id = getattr(threading.current_thread(), "_bot_id", None)
+            parent = threading.current_thread()
+            self._bot_id = getattr(parent, "_bot_id", None)
+            self._bot_env = dict(getattr(_tls, "env_overlay", None) or
+                                  getattr(parent, "_bot_env", {}) or {})
+            self._bot_host_bridge = getattr(_tls, "host_bridge", None) or getattr(
+                parent, "_bot_host_bridge", None
+            )
         except Exception:
             self._bot_id = None
 
@@ -501,7 +519,8 @@ def stop_bot(bot_id):
     return True
 
 
-def run_bot(bot_id, script_path, env_json, work_dir_arg, data_dir_arg, extra_dir, sink):
+def run_bot(bot_id, script_path, env_json, work_dir_arg, data_dir_arg, extra_dir, sink,
+            script_source=None, host_bridge=None):
     """Runs a user script. Called from Kotlin on a background thread; blocks until it returns."""
     try:
         env = json.loads(env_json) if env_json else {}
@@ -557,12 +576,16 @@ def run_bot(bot_id, script_path, env_json, work_dir_arg, data_dir_arg, extra_dir
     previous_event = getattr(_tls, "stop_event", None)
     previous_bot_id = getattr(_tls, "bot_id", None)
     previous_entry = getattr(_tls, "entry", None)
+    previous_bridge = getattr(_tls, "host_bridge", None)
 
     _tls.env_overlay = dict(env)
     _tls.sink = sink
     _tls.stop_event = stop_event
     _tls.bot_id = bot_id
     _tls.entry = entry
+    _tls.host_bridge = host_bridge
+    current._bot_env = dict(env)
+    current._bot_host_bridge = host_bridge
 
     _install_proxy()
     _install_io()
@@ -573,8 +596,11 @@ def run_bot(bot_id, script_path, env_json, work_dir_arg, data_dir_arg, extra_dir
 
     try:
         _log("INFO", "Python engine started (thread %s)." % threading.current_thread().name)
-        with open(script_path, "r", encoding="utf-8") as handle:
-            source = handle.read()
+        if script_source is None:
+            with open(script_path, "r", encoding="utf-8") as handle:
+                source = handle.read()
+        else:
+            source = script_source
         globals_dict = {
             "__name__": "__main__",
             "__file__": script_path,
@@ -612,6 +638,12 @@ def run_bot(bot_id, script_path, env_json, work_dir_arg, data_dir_arg, extra_dir
         _tls.stop_event = previous_event
         _tls.bot_id = previous_bot_id
         _tls.entry = previous_entry
+        _tls.host_bridge = previous_bridge
+        try:
+            current._bot_env = {}
+            current._bot_host_bridge = None
+        except Exception:
+            pass
         with _lock:
             runs = _bots.get(bot_id)
             if runs is not None:

@@ -4,6 +4,7 @@ set -euo pipefail
 APK="${1:?Usage: device-tests.sh <apk> <out_dir> [cycles]}"
 OUT_DIR="${2:?Usage: device-tests.sh <apk> <out_dir> [cycles]}"
 CYCLES="${3:-5}"
+RUNTIME_APK="${4:?Usage: device-tests.sh <scheduler-apk> <out_dir> [cycles] <runtime-apk>}"
 PKG="com.infinity.dailygroupmessenger"
 ACTIVITY="${PKG}/.ui.MainActivity"
 
@@ -18,11 +19,12 @@ adb wait-for-device
 adb logcat -c || true
 
 echo "=== Installing APK ==="
-if adb install -r -g "$APK" > "$OUT_DIR/ci-logs/install.log" 2>&1; then
-  record emulator-install PASS 0 "Installed debug APK on Android 14 emulator"
+if adb install -r -g "$RUNTIME_APK" > "$OUT_DIR/ci-logs/runtime-install.log" 2>&1 && \
+   adb install -r -g "$APK" > "$OUT_DIR/ci-logs/install.log" 2>&1; then
+  record emulator-install PASS 0 "Installed Python runtime companion and scheduler APK on Android 14 emulator"
 else
-  record emulator-install FAIL 1 "Failed to install debug APK"
-  cat "$OUT_DIR/ci-logs/install.log"
+  record emulator-install FAIL 1 "Failed to install runtime companion or scheduler APK"
+  cat "$OUT_DIR/ci-logs/runtime-install.log" "$OUT_DIR/ci-logs/install.log" || true
   exit 1
 fi
 

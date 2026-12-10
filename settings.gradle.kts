@@ -21,3 +21,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "DailyGroupMessenger"
 include(":app")
+include(":bot-runtime-api")
+include(":bot-runtime")

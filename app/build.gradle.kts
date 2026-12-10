@@ -5,7 +5,6 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
-    id("com.chaquo.python")
 }
 
 /** Quotes [value] as a valid Java string literal so quotes, backslashes and newlines cannot break BuildConfig. */
@@ -39,7 +38,7 @@ android {
         minSdk = 26
         targetSdk = 35
         ndk {
-            // Chaquopy requires abiFilters on the variant. Python 3.13 is 64-bit only:
+            // Python 3.13 runs in the companion APK and supports these 64-bit ABIs:
             // arm64-v8a for the OnePlus Nord 3, x86_64 for the CI emulator.
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
@@ -131,22 +130,8 @@ android {
     }
 }
 
-chaquopy {
-    defaultConfig {
-        // Embedded CPython for stdlib-only user bot scripts. No pip packages are bundled, so the
-        // build never needs network access to PyPI and the APK stays as small as possible.
-        version = "3.13"
-        // CI/dev can pin the build-time interpreter used by Chaquopy (must be Python 3.13.x).
-        System.getenv("CHAQUOPY_BUILD_PYTHON")?.takeIf { it.isNotBlank() }?.let {
-            buildPython(it)
-        }
-        pyc {
-            src = false
-        }
-    }
-}
-
 dependencies {
+    implementation(project(":bot-runtime-api"))
     implementation(platform("androidx.compose:compose-bom:2024.11.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")

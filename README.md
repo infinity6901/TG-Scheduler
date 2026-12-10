@@ -9,6 +9,7 @@ Standalone Kotlin + Jetpack Compose (Material 3) + TDLib Android app that sends 
 - **Delivery tracking**: a day counts as sent when Telegram confirms at least one message (`UpdateMessageSendSucceeded`) or when messages were handed to Telegram but not confirmed before the timeout ("unconfirmed"). Unconfirmed runs are not retried, to avoid duplicate posts, so a missed send is possible in that case. A run where nothing was delivered or handed over is retried up to 3 times, 15 minutes apart.
 - **Safe session handling**: re-login and account deletion log the session out of Telegram; one lock per account prevents two TDLib clients on the same directory.
 - **Master Pause/Resume**, `{date}` / `{day}` message template variables, redacted JSON config export / import (login state is never imported), delete confirmation, and filterable monospace logs.
+- **Isolated Python bot runner**: imported scripts run in a separate, permission-minimal companion APK. See [the runtime setup and script API](docs/ISOLATED_PYTHON_RUNTIME.md).
 
 ## Notes
 - Sending the same text to many groups from user accounts can trigger Telegram's spam limits. Keep group counts modest and delays non-zero.

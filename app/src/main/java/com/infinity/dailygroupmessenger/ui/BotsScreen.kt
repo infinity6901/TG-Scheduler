@@ -263,7 +263,7 @@ fun BotsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Choose how this bot should run:", style = MaterialTheme.typography.bodyMedium)
                     listOf(
-                        "Import Python Bot" to "Stdlib-only .py script via the embedded Python engine.",
+                        "Import Python Bot" to "Python 3.13 script in the isolated runtime companion.",
                         "Create Native Kotlin Bot" to "Built-in module: join approver, clean copy, queue poster, keyword responder.",
                         "Create Channel Forwarder" to "Forwards new channel posts as your logged-in account, e.g. into your queue poster bot."
                     ).forEach { (title, subtitle) ->
@@ -604,11 +604,12 @@ private fun BotEditorDialog(
                     if (bot.engine == BotEngineType.PYTHON_SCRIPT) {
                         item {
                             Text(
-                                "Only import scripts you trust: they run inside this app with its full file " +
-                                    "access (settings, other bots, account sessions). " +
-                                    "Stdlib-only Python 3.13 scripts. Use os.getenv('BOT_DATA_DIR') for " +
-                                    "SQLite/state files. print()/logging appear in the log console; " +
-                                    "call bot_runtime.should_stop() in long loops for a clean stop.",
+                                "Python runs in a separate companion app with no Android permissions, so it cannot " +
+                                    "read scheduler app files. Bots running together share the companion process " +
+                                    "and workspace; only run scripts you trust together. Use BOT_DATA_DIR for files " +
+                                    "or SQLite and bot_runtime.http_request() for HTTPS. The companion cannot " +
+                                    "use the network directly. print()/logging appear in the log console; call " +
+                                    "bot_runtime.should_stop() in long loops for a clean stop.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }

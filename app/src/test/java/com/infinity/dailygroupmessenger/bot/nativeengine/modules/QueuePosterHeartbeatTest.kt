@@ -2,7 +2,7 @@ package com.infinity.dailygroupmessenger.bot.nativeengine.modules
 
 import com.infinity.dailygroupmessenger.bot.model.QueuePosterConfig
 import com.infinity.dailygroupmessenger.bot.nativeengine.TelegramBotApiClient
-import com.sun.net.httpserver.HttpServer
+import com.infinity.dailygroupmessenger.bot.testutil.FakeHttpServer
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -13,18 +13,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
-import java.net.InetSocketAddress
 import java.nio.file.Files
-import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
  * Coroutine `delay()` uses the monotonic clock, which pauses in CPU deep sleep. The heartbeat nudge
  * must therefore fire overdue posts based on the wall clock alone.
  */
 class QueuePosterHeartbeatTest {
-    private lateinit var server: HttpServer
+    private lateinit var server: FakeHttpServer
     private lateinit var workDir: File
-    private val paths = ConcurrentLinkedQueue<String>()
     private var now = 1_000_000_000_000L
 
     private val config = QueuePosterConfig(
@@ -39,31 +36,23 @@ class QueuePosterHeartbeatTest {
     @Before
     fun setUp() {
         workDir = Files.createTempDirectory("queueposter").toFile()
-        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/") { ex ->
-            paths.add(ex.requestURI.path.substringAfterLast('/'))
-            val bytes = """{"ok":true,"result":{"message_id":1}}""".toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, bytes.size.toLong())
-            ex.responseBody.use { it.write(bytes) }
-        }
-        server.start()
+        server = FakeHttpServer { _, _ -> 200 to """{"ok":true,"result":{"message_id":1}}""" }
     }
 
     @After
     fun tearDown() {
-        server.stop(0)
+        server.close()
         workDir.deleteRecursively()
     }
 
     private fun client() =
-        TelegramBotApiClient("123456789:" + "A".repeat(35), "http://127.0.0.1:${server.address.port}")
+        TelegramBotApiClient("123456789:" + "A".repeat(35), "http://127.0.0.1:${server.port}")
 
     private fun adminPost(messageId: Int) = Json.parseToJsonElement(
         """{"update_id":$messageId,"message":{"message_id":$messageId,"chat":{"id":99},"from":{"id":42},"text":"post $messageId"}}"""
     ).jsonObject
 
-    private fun copies() = paths.count { it == "copyMessage" }
+    private fun copies() = server.methods.count { it == "copyMessage" }
 
     @Test
     fun heartbeatFlushesOverduePostByWallClock() = runBlocking {

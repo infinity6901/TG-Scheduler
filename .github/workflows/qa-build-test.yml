@@ -220,6 +220,7 @@ jobs:
           run_check debug-apk "Assemble debug APK" ./gradlew :app:assembleDebug --stacktrace
           run_check unit-tests "Unit tests (testDebugUnitTest)" ./gradlew :app:testDebugUnitTest --stacktrace
           run_check lint "Android Lint (lintDebug)" ./gradlew :app:lintDebug --stacktrace
+          run_check python-tests "Python bot host tests" python3 -m unittest discover -s app/src/test/python
 
       - name: Collect + verify debug APK
         id: collect

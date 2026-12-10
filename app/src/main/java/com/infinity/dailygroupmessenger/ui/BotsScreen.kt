@@ -599,7 +599,9 @@ private fun BotEditorDialog(
                     if (bot.engine == BotEngineType.PYTHON_SCRIPT) {
                         item {
                             Text(
-                                "Stdlib-only Python 3.13 scripts. Use os.getenv('BOT_DATA_DIR') for " +
+                                "Only import scripts you trust: they run inside this app with its full file " +
+                                    "access (settings, other bots, account sessions). " +
+                                    "Stdlib-only Python 3.13 scripts. Use os.getenv('BOT_DATA_DIR') for " +
                                     "SQLite/state files. print()/logging appear in the log console; " +
                                     "call bot_runtime.should_stop() in long loops for a clean stop.",
                                 style = MaterialTheme.typography.bodySmall

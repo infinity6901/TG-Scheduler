@@ -26,7 +26,9 @@ private data class QueueState(
     val posts: List<QueuedPost> = emptyList(),
     val failed: List<QueuedPost> = emptyList(),
     val seenKeys: List<String> = emptyList(),
-    val posted: Int = 0
+    val posted: Int = 0,
+    /** Posts handed out for sending but not yet acknowledged; returned to the queue after a crash. */
+    val inflight: List<QueuedPost> = emptyList()
 )
 
 data class QueueStats(
@@ -50,11 +52,14 @@ class PostQueue(private val file: File) {
     private val posts: MutableList<QueuedPost>
     private val failed: MutableList<QueuedPost>
     private val seenKeys: MutableSet<String>
+    private val inflight: MutableList<QueuedPost>
     private var posted: Int
 
     init {
         val state = load()
-        posts = state.posts.toMutableList()
+        // Anything still in flight when the process died goes back to the front of the queue.
+        posts = (state.inflight + state.posts).toMutableList()
+        inflight = mutableListOf()
         failed = state.failed.toMutableList()
         seenKeys = LinkedHashSet(state.seenKeys)
         posted = state.posted
@@ -92,6 +97,7 @@ class PostQueue(private val file: File) {
         val chosenIndices = indices.take(n)
         val chosen = chosenIndices.map { posts[it] }
         chosenIndices.sortedDescending().forEach { posts.removeAt(it) }
+        inflight.addAll(chosen)
         persist()
         return chosen
     }
@@ -99,6 +105,7 @@ class PostQueue(private val file: File) {
     /** Puts a post whose send failed for a transient reason back at the front of the queue. */
     @Synchronized
     fun release(post: QueuedPost) {
+        inflight.remove(post)
         posts.add(0, post)
         persist()
     }
@@ -106,12 +113,14 @@ class PostQueue(private val file: File) {
     /** Parks a post Telegram rejected (bad or expired file id); `/retry` puts it back. */
     @Synchronized
     fun markFailed(post: QueuedPost) {
+        inflight.remove(post)
         failed.add(post)
         persist()
     }
 
     @Synchronized
-    fun markPosted() {
+    fun markPosted(post: QueuedPost? = null) {
+        if (post != null) inflight.remove(post)
         posted += 1
         persist()
     }
@@ -158,7 +167,7 @@ class PostQueue(private val file: File) {
             tmp.writeText(
                 json.encodeToString(
                     QueueState.serializer(),
-                    QueueState(posts.toList(), failed.toList(), seenKeys.toList(), posted)
+                    QueueState(posts.toList(), failed.toList(), seenKeys.toList(), posted, inflight.toList())
                 )
             )
             if (!tmp.renameTo(file)) file.writeText(tmp.readText())

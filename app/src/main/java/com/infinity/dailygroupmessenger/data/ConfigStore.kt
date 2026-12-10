@@ -59,14 +59,7 @@ class ConfigStore(context: Context) {
 
     fun exportConfigJson(redactSecrets: Boolean = true): String {
         val cfg = loadConfig()
-        val out = if (redactSecrets) {
-            cfg.copy(
-                defaultApiHash = "",
-                accounts = cfg.accounts.map { it.copy(apiHash = "") }
-            )
-        } else {
-            cfg
-        }
+        val out = if (redactSecrets) redactForExport(cfg) else cfg
         return json.encodeToString(out)
     }
 
@@ -209,8 +202,16 @@ class ConfigStore(context: Context) {
         }
     }
 
-    private companion object {
+    companion object {
         /** Process-wide lock shared by every ConfigStore instance. */
-        val LOCK = Any()
+        private val LOCK = Any()
+
+        /** Removes every credential (API hashes and daily bot tokens) from a config that is about to be shared. */
+        fun redactForExport(cfg: AppConfig): AppConfig = cfg.copy(
+            defaultApiHash = "",
+            accounts = cfg.accounts.map { it.copy(apiHash = "") },
+            bots = cfg.bots.map { it.copy(token = "") }
+        )
     }
 }
+

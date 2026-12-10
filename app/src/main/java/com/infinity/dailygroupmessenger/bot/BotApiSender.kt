@@ -26,9 +26,10 @@ class BotApiSender {
         message: String,
         minDelaySec: Int = 3,
         maxDelaySec: Int = 8,
+        shuffle: Boolean = false,
         onLog: (String, String) -> Unit = { _, _ -> }
     ): BotSendResult = withContext(Dispatchers.IO) {
-        val sentChats = if (chatIds.isNotEmpty() && maxDelaySec >= minDelaySec) chatIds.shuffled() else chatIds
+        val sentChats = if (shuffle && chatIds.isNotEmpty()) chatIds.shuffled() else chatIds
         var delivered = 0
         var failed = 0
         val errors = mutableListOf<String>()
@@ -55,7 +56,20 @@ class BotApiSender {
         BotSendResult(delivered = delivered, failed = failed, errors = errors)
     }
 
+    /** Sends as HTML; if Telegram cannot parse the markup (e.g. a stray "<"), re-sends the text as plain text. */
     private suspend fun sendOne(token: String, chatId: String, text: String) {
+        try {
+            sendOnce(token, chatId, text, html = true)
+        } catch (e: Exception) {
+            if (e.message.orEmpty().contains("parse entities", ignoreCase = true)) {
+                sendOnce(token, chatId, text, html = false)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private suspend fun sendOnce(token: String, chatId: String, text: String, html: Boolean) {
         val url = "https://api.telegram.org/bot${token}/sendMessage"
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
@@ -69,7 +83,7 @@ class BotApiSender {
             append(jsonString(chatId))
             append(",\"text\":")
             append(jsonString(text))
-            append(",\"parse_mode\":\"HTML\"}")
+            append(if (html) ",\"parse_mode\":\"HTML\"}" else "}")
         }
         conn.outputStream.use { os ->
             os.write(body.toString().toByteArray(Charsets.UTF_8))

@@ -208,7 +208,8 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         for ((chatId, ref) in sources) {
             val lastSeen = state.lastSeen[chatId.toString()]
             val wanted: List<TdApi.Message> = when {
-                lastSeen != null -> fetchHistory(session, chatId, minIdExclusive = lastSeen, maxCount = 200)
+                lastSeen != null -> fetchHistory(session, chatId, minIdExclusive = lastSeen, maxCount = CATCH_UP_MAX)
+                    .also { if (it.size >= CATCH_UP_MAX) log("WARN", "Backlog of $ref exceeds $CATCH_UP_MAX posts; older ones were skipped.") }
                 cfg.backfillOnStart > 0 -> fetchHistory(session, chatId, 0L, cfg.backfillOnStart)
                 else -> {
                     // First start: begin with new posts only, remember where "now" is.
@@ -270,6 +271,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         statePath: File
     ) {
         var state = initial
+        var lastRetryMs = System.currentTimeMillis()
         val albums = LinkedHashMap<Long, Pending>()
         while (currentCoroutineContext().isActive) {
             if (AccountLocks.isYieldRequested(cfg.accountId)) {
@@ -288,12 +290,40 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
                     state = processUnits(session, cfg, targetId, listOf(listOf(msg)), state, statePath)
                 }
             }
+            if (state.failed.isNotEmpty() && now - lastRetryMs >= RETRY_FAILED_EVERY_MS) {
+                lastRetryMs = now
+                state = retryFailed(session, cfg, targetId, state, statePath)
+            }
             val units = takeReadyAlbums(albums, now)
             if (units.isNotEmpty()) state = processUnits(session, cfg, targetId, units, state, statePath)
             if (_status.value.status == BotStatus.RECONNECTING) {
                 _status.value = _status.value.copy(status = BotStatus.RUNNING)
             }
         }
+    }
+
+    /** Re-fetches posts whose forward failed earlier and tries them again. */
+    private suspend fun retryFailed(
+        session: TdAccountSession,
+        cfg: ForwarderConfig,
+        targetId: Long,
+        initial: ForwarderState,
+        statePath: File
+    ): ForwarderState {
+        var state = initial
+        for ((chatKey, ids) in initial.failed) {
+            val chatId = chatKey.toLongOrNull() ?: continue
+            val res = session.sendRequest(TdApi.GetMessages(chatId, ids.toLongArray()))
+            val messages = (res as? TdApi.Messages)?.messages?.filterNotNull().orEmpty()
+            val missing = ids.filter { id -> messages.none { it.id == id } }
+            if (missing.isNotEmpty()) state = state.markHandled(chatId, missing) // deleted meanwhile: give up
+            if (messages.isEmpty()) continue
+            log("INFO", "Retrying ${messages.size} post(s) that failed earlier.")
+            val units = ForwardGrouping.group(messages, { it.id }, { it.mediaAlbumId })
+            state = processUnits(session, cfg, targetId, units, state, statePath)
+        }
+        saveState(statePath, state)
+        return state
     }
 
     private fun bufferAlbumPart(albums: MutableMap<Long, Pending>, msg: TdApi.Message, now: Long) {
@@ -337,7 +367,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
                 }
                 else -> forward(session, cfg, targetId, chatId, ids)
             }
-            state = if (sent) state.markHandled(chatId, ids) else state.withLastSeen(chatId, ids.max())
+            state = if (sent) state.markHandled(chatId, ids) else state.markFailed(chatId, ids)
             saveState(statePath, state)
             if (reason == null && !cfg.dryRun && sent && cfg.forwardDelaySec > 0) delay(cfg.forwardDelaySec * 1000L)
         }
@@ -428,6 +458,8 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
 
     companion object {
         const val ALBUM_IDLE_MS = 2_500L
+        const val CATCH_UP_MAX = 2_000
+        const val RETRY_FAILED_EVERY_MS = 5 * 60_000L
         private val TME_PREFIX = Regex("^(?:https?:)?(?://)?t\\.me/", RegexOption.IGNORE_CASE)
     }
 }

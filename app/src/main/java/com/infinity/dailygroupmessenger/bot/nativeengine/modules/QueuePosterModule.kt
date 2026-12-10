@@ -437,7 +437,7 @@ class QueuePosterModule(
         for ((key, group) in posts.groupBy { it.fromChatId to it.mediaGroupId }) {
             if (copyGroup(client, target, key.first, key.second, group, log)) {
                 sent += group.size
-                repeat(group.size) { queue.markPosted() }
+                group.forEach { queue.markPosted(it) }
                 log("INFO", "Flushed ${group.size} post(s) from ${key.first} to $target.")
             }
         }
@@ -480,7 +480,7 @@ class QueuePosterModule(
             QueuePosterSupport.planSends(post.media).forEachIndexed { n, chunk ->
                 sendChunk(client, target, chunk, if (n == 0) caption else "")
             }
-            queue.markPosted()
+            queue.markPosted(post)
             log("INFO", "Posted ${post.media.size} media to $target.")
             return true
         } catch (e: CancellationException) {

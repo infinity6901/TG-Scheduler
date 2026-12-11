@@ -3,6 +3,7 @@ package com.infinity.dailygroupmessenger.bot.data
 import android.content.Context
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
 import com.infinity.dailygroupmessenger.bot.pythonengine.RuntimeCompanion
+import com.infinity.dailygroupmessenger.data.SecretFiles
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -11,8 +12,8 @@ import java.io.File
  * File-backed bot store. Bot configs live in `filesDir/bots_config.json` so the existing
  * `messenger_config.json` (TDLib multi-account scheduler) stays untouched.
  *
- * Every bot also gets an isolated workspace: `filesDir/bots/<id>/` with `data/`, `extra/` and a
- * materialized `bot.env` for Python scripts that read `.env` from disk.
+ * The file is encrypted with an Android Keystore key (see [SecretFiles]); a legacy plaintext file is
+ * migrated on first read. Every bot also gets a workspace: `filesDir/bots/<id>/` with `data/` and `extra/`.
  */
 class BotStore(context: Context) {
 
@@ -26,14 +27,22 @@ class BotStore(context: Context) {
     private val configFile: File get() = File(appContext.filesDir, CONFIG_FILE_NAME)
 
     fun loadBots(): List<BotConfig> = runCatching {
-        if (!configFile.exists()) emptyList()
-        else json.decodeFromString(botsSerializer, configFile.readText()).filter { BOT_ID_PATTERN.matches(it.id) }
+        val stored = SecretFiles.store.read(configFile)
+        if (stored == null) emptyList()
+        else {
+            val bots = json.decodeFromString(botsSerializer, stored.text).filter { BOT_ID_PATTERN.matches(it.id) }
+            if (stored.wasPlaintext) {
+                // Legacy plaintext bot list: re-save it encrypted and drop the old plaintext env files.
+                SecretFiles.store.write(configFile, stored.text)
+                bots.forEach { removeLegacyEnvFile(it.id) }
+            }
+            bots
+        }
     }.getOrDefault(emptyList())
 
     fun saveBots(bots: List<BotConfig>) {
         require(bots.all { BOT_ID_PATTERN.matches(it.id) }) { INVALID_BOT_ID_MESSAGE }
-        configFile.parentFile?.mkdirs()
-        configFile.writeText(json.encodeToString(botsSerializer, bots))
+        SecretFiles.store.write(configFile, json.encodeToString(botsSerializer, bots))
     }
 
     fun addBot(bot: BotConfig): BotConfig {
@@ -66,17 +75,12 @@ class BotStore(context: Context) {
 
     fun envFile(botId: String): File = File(workspaceDir(botId), "bot.env")
 
-    /** Materializes the bot's env vars to `bot.env` for Python scripts that read it from disk. */
-    fun writeEnvFile(botId: String, env: Map<String, String>) {
-        val body = env.entries
-            .filter { it.key.isNotBlank() }
-            .joinToString("\n") { (key, value) -> "$key=${quoteEnv(value)}" }
-        runCatching { envFile(botId).writeText(body + "\n") }
-    }
-
-    private fun quoteEnv(value: String): String {
-        val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
-        return if (value.any { it.isWhitespace() || it == '"' || it == '#' }) "\"$escaped\"" else escaped
+    /**
+     * Older versions wrote the bot's env vars (tokens included) to a plaintext `bot.env`. Nothing reads
+     * that file any more (the runtime receives the env directly), so it is removed.
+     */
+    fun removeLegacyEnvFile(botId: String) {
+        runCatching { envFile(botId).delete() }
     }
 
     /** Parses a `.env` file body into key/value pairs, ignoring blanks and `#` comments. */

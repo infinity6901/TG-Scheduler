@@ -1,7 +1,8 @@
 # Isolated Python runtime
 
-Imported scripts run in `:bot-runtime`, a separate Android package with its own UID and no declared
-permissions. The scheduler app keeps Telegram sessions, scheduler settings, other account data, and
+Imported scripts run in the [TG-bot-hosting companion project](https://github.com/infinity6901/TG-bot-hosting),
+included as the `bot-hosting-runtime` submodule and built as `:bot-runtime`. It is a separate Android
+package with its own UID and no declared permissions. The scheduler app keeps Telegram sessions, scheduler settings, other account data, and
 bot configuration in its own package. A script receives only its own source, environment (including
 its configured bot token), `data/` and `extra/` workspace, plus a narrow Binder callback for logging
 and HTTP requests.
@@ -35,7 +36,7 @@ Build both APKs:
 Install the runtime companion and the scheduler app with the same signing key:
 
 ```powershell
-adb install -r bot-runtime/build/outputs/apk/debug/bot-runtime-debug.apk
+adb install -r bot-hosting-runtime/bot-runtime/build/outputs/apk/debug/bot-runtime-debug.apk
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 

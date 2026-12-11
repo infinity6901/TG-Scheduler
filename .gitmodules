@@ -1,0 +1,4 @@
+[submodule "bot-hosting-runtime"]
+	path = bot-hosting-runtime
+	url = https://github.com/infinity6901/TG-bot-hosting.git
+	branch = main

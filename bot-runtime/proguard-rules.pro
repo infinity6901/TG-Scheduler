@@ -1,3 +1,0 @@
--keep class com.infinity.dailygroupmessenger.runtime.PythonRuntimeService { *; }
--keep class com.infinity.dailygroupmessenger.runtimeapi.** { *; }
--keep class com.chaquo.python.** { *; }

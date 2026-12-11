@@ -10,6 +10,7 @@ Standalone Kotlin + Jetpack Compose (Material 3) + TDLib Android app that sends 
 - **Safe session handling**: re-login and account deletion log the session out of Telegram; one lock per account prevents two TDLib clients on the same directory.
 - **Master Pause/Resume**, `{date}` / `{day}` message template variables, redacted JSON config export / import (login state is never imported), delete confirmation, and filterable monospace logs.
 - **Isolated Python bot runner**: imported scripts run in a separate, permission-minimal companion APK. See [the runtime setup and script API](docs/ISOLATED_PYTHON_RUNTIME.md).
+- The companion source and standalone build live in [TG-bot-hosting](https://github.com/infinity6901/TG-bot-hosting), included here as the `bot-hosting-runtime` Git submodule.
 
 ## Notes
 - Sending the same text to many groups from user accounts can trigger Telegram's spam limits. Keep group counts modest and delays non-zero.

@@ -292,11 +292,11 @@ object BotManager {
         pendingRestarts[bot.id] = restart
         removeRunner(bot.id)
         restartCounts.merge(bot.id, 1) { a, b -> a + b }
-        _states.value = _states.value + BotRunState(
+        _states.value = _states.value + (bot.id to BotRunState(
             botId = bot.id,
             status = BotStatus.RECONNECTING,
             lastError = status.lastError
-        ).withRestarts(bot.id).scrubbed()
+        ).withRestarts(bot.id).scrubbed())
     }
 
     private fun removeRunner(botId: String) {

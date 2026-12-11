@@ -406,205 +406,22 @@ private fun ScheduleTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        ElevatedCard(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.elevatedCardColors(
-                containerColor = if (config.paused) {
-                    MaterialTheme.colorScheme.surfaceVariant
-                } else {
-                    MaterialTheme.colorScheme.primaryContainer
-                }
-            )
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            if (config.paused) "Scheduler Paused" else "Scheduler Active",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            "$activeCount/${config.accounts.size} ready • Next: $nextGlobal",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                    Switch(checked = !config.paused, onCheckedChange = { vm.setPaused(!it) })
-                }
+        ScheduleStatusCard(config, activeCount, nextGlobal, ctx, batteryOk, exactOk, vm::setPaused)
 
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AssistChip(
-                        onClick = {
-                            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                data = Uri.parse("package:${ctx.packageName}")
-                            }
-                            runCatching { ctx.startActivity(intent) }
-                        },
-                        label = { Text(if (batteryOk) "Battery OK" else "Fix Battery") },
-                        leadingIcon = {
-                            Icon(
-                                if (batteryOk) Icons.Default.CheckCircle else Icons.Default.Warning,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        AssistChip(
-                            onClick = {
-                                val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
-                                    data = Uri.parse("package:${ctx.packageName}")
-                                }
-                                runCatching { ctx.startActivity(intent) }
-                            },
-                            label = { Text(if (exactOk) "Exact Alarms OK" else "Allow Exact Alarms") },
-                            leadingIcon = {
-                                Icon(
-                                    if (exactOk) Icons.Default.CheckCircle else Icons.Default.Warning,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        )
-                    }
-                }
-            }
-        }
+        ScheduleApiCard(
+            apiId, { apiId = it.filter(Char::isDigit) }, apiHash, { apiHash = it },
+            windowStart, { windowStart = it }, windowEnd, { windowEnd = it },
+            minDelay, { minDelay = it.filter(Char::isDigit) }, maxDelay, { maxDelay = it.filter(Char::isDigit) },
+            shuffleGroups, { shuffleGroups = it }
+        )
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Telegram API & Daily Window", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = apiId,
-                        onValueChange = { apiId = it.filter(Char::isDigit) },
-                        label = { Text("API ID") },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = apiHash,
-                        onValueChange = { apiHash = it },
-                        label = { Text("API Hash") },
-                        modifier = Modifier.weight(1.4f),
-                        singleLine = true
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = windowStart,
-                        onValueChange = { windowStart = it },
-                        label = { Text("Start (HH:MM)") },
-                        isError = !ScheduleCalculator.isValidTime(windowStart),
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = windowEnd,
-                        onValueChange = { windowEnd = it },
-                        label = { Text("End (HH:MM)") },
-                        isError = !ScheduleCalculator.isValidTime(windowEnd),
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = minDelay,
-                        onValueChange = { minDelay = it.filter(Char::isDigit) },
-                        label = { Text("Min delay (s)") },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = maxDelay,
-                        onValueChange = { maxDelay = it.filter(Char::isDigit) },
-                        label = { Text("Max delay (s)") },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("Shuffle group order each run", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = shuffleGroups, onCheckedChange = { shuffleGroups = it })
-                }
-            }
-        }
+        ScheduleBotTokenCard(botApiToken) { botApiToken = it }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Bot API Token", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "Stored in this device's app config. It is not compiled into the APK.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = botApiToken,
-                    onValueChange = { botApiToken = it },
-                    label = { Text("Token from @BotFather") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
+        ScheduleMessageGroupsCard(message, { message = it }, groups, { groups = it })
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Default Message & Groups", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(
-                    value = message,
-                    onValueChange = { message = it },
-                    label = { Text("Message (supports {date}, {day})") },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 3
-                )
-                OutlinedTextField(
-                    value = groups,
-                    onValueChange = { groups = it },
-                    label = { Text("Groups (one @username or -100... ID per line)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 4
-                )
-            }
-        }
+        ScheduleSaveButton(ctx, vm, apiId, apiHash, windowStart, windowEnd, message, groups, shuffleGroups, minDelay, maxDelay, botApiToken)
 
-        Button(
-            modifier = Modifier.fillMaxWidth(),
-            enabled = ScheduleCalculator.isValidTime(windowStart) && ScheduleCalculator.isValidTime(windowEnd),
-            onClick = {
-                vm.saveSettingsAndReschedule(ScheduleSettings(
-                    apiId = apiId.toIntOrNull() ?: 0,
-                    apiHash = apiHash,
-                    windowStart = windowStart,
-                    windowEnd = windowEnd,
-                    message = message,
-                    groupsText = groups,
-                    shuffleGroups = shuffleGroups,
-                    minDelaySec = minDelay.toIntOrNull() ?: 3,
-                    maxDelaySec = maxDelay.toIntOrNull() ?: 8,
-                    dailyBotToken = botApiToken
-                ))
-                Toast.makeText(ctx, "Saved & randomized schedules", Toast.LENGTH_SHORT).show()
-            }
-        ) {
-            Text("Save & Randomize Schedule")
-        }
-
-        if (config.accounts.isNotEmpty()) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Upcoming Per-Account Runs", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    config.accounts.forEach { acc ->
-                        val nextText = states[acc.id]?.plannedEpochMs?.let {
-                            Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(fmt)
-                        } ?: if (config.paused) "Paused" else "Not scheduled"
-                        Text("• ${acc.name}: $nextText", style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            }
-        }
+        if (config.accounts.isNotEmpty()) UpcomingRunsCard(config.accounts, states, config.paused, fmt)
     }
 }
 
@@ -650,6 +467,192 @@ private fun AccountsTab(
     }
 }
 
+@Composable
+private fun ScheduleApiCard(
+    apiId: String,
+    onApiIdChange: (String) -> Unit,
+    apiHash: String,
+    onApiHashChange: (String) -> Unit,
+    windowStart: String,
+    onWindowStartChange: (String) -> Unit,
+    windowEnd: String,
+    onWindowEndChange: (String) -> Unit,
+    minDelay: String,
+    onMinDelayChange: (String) -> Unit,
+    maxDelay: String,
+    onMaxDelayChange: (String) -> Unit,
+    shuffleGroups: Boolean,
+    onShuffleChange: (Boolean) -> Unit
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Telegram API & Daily Window", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = apiId, onValueChange = onApiIdChange, label = { Text("API ID") }, modifier = Modifier.weight(1f), singleLine = true)
+                OutlinedTextField(value = apiHash, onValueChange = onApiHashChange, label = { Text("API Hash") }, modifier = Modifier.weight(1.4f), singleLine = true)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = windowStart, onValueChange = onWindowStartChange, label = { Text("Start (HH:MM)") }, isError = !ScheduleCalculator.isValidTime(windowStart), modifier = Modifier.weight(1f), singleLine = true)
+                OutlinedTextField(value = windowEnd, onValueChange = onWindowEndChange, label = { Text("End (HH:MM)") }, isError = !ScheduleCalculator.isValidTime(windowEnd), modifier = Modifier.weight(1f), singleLine = true)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = minDelay, onValueChange = onMinDelayChange, label = { Text("Min delay (s)") }, modifier = Modifier.weight(1f), singleLine = true)
+                OutlinedTextField(value = maxDelay, onValueChange = onMaxDelayChange, label = { Text("Max delay (s)") }, modifier = Modifier.weight(1f), singleLine = true)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text("Shuffle group order each run", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Switch(checked = shuffleGroups, onCheckedChange = onShuffleChange)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScheduleBotTokenCard(token: String, onTokenChange: (String) -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Bot API Token", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text("Stored in this device's app config. It is not compiled into the APK.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(value = token, onValueChange = onTokenChange, label = { Text("Token from @BotFather") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun ScheduleMessageGroupsCard(message: String, onMessageChange: (String) -> Unit, groups: String, onGroupsChange: (String) -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Default Message & Groups", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            OutlinedTextField(value = message, onValueChange = onMessageChange, label = { Text("Message (supports {date}, {day})") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
+            OutlinedTextField(value = groups, onValueChange = onGroupsChange, label = { Text("Groups (one @username or -100... ID per line)") }, modifier = Modifier.fillMaxWidth(), minLines = 4)
+        }
+    }
+}
+
+@Composable
+private fun ScheduleSaveButton(
+    context: android.content.Context,
+    viewModel: MainViewModel,
+    apiId: String,
+    apiHash: String,
+    windowStart: String,
+    windowEnd: String,
+    message: String,
+    groups: String,
+    shuffleGroups: Boolean,
+    minDelay: String,
+    maxDelay: String,
+    botApiToken: String
+) {
+    Button(
+        modifier = Modifier.fillMaxWidth(),
+        enabled = ScheduleCalculator.isValidTime(windowStart) && ScheduleCalculator.isValidTime(windowEnd),
+        onClick = {
+            viewModel.saveSettingsAndReschedule(
+                ScheduleSettings(
+                    apiId = apiId.toIntOrNull() ?: 0,
+                    apiHash = apiHash,
+                    windowStart = windowStart,
+                    windowEnd = windowEnd,
+                    message = message,
+                    groupsText = groups,
+                    shuffleGroups = shuffleGroups,
+                    minDelaySec = minDelay.toIntOrNull() ?: 3,
+                    maxDelaySec = maxDelay.toIntOrNull() ?: 8,
+                    dailyBotToken = botApiToken
+                )
+            )
+            Toast.makeText(context, "Saved & randomized schedules", Toast.LENGTH_SHORT).show()
+        }
+    ) { Text("Save & Randomize Schedule") }
+}
+
+@Composable
+private fun UpcomingRunsCard(accounts: List<AccountConfig>, states: Map<String, AccountState>, paused: Boolean, formatter: DateTimeFormatter) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Upcoming Per-Account Runs", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            accounts.forEach { account ->
+                val nextText = states[account.id]?.plannedEpochMs?.let {
+                    Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(formatter)
+                } ?: if (paused) "Paused" else "Not scheduled"
+                Text("• ${account.name}: $nextText", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ScheduleStatusCard(
+    config: AppConfig,
+    activeCount: Int,
+    nextGlobal: String,
+    context: android.content.Context,
+    batteryOk: Boolean,
+    exactOk: Boolean,
+    onPausedChange: (Boolean) -> Unit
+) {
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = if (config.paused) MaterialTheme.colorScheme.surfaceVariant
+            else MaterialTheme.colorScheme.primaryContainer
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(if (config.paused) "Scheduler Paused" else "Scheduler Active", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("$activeCount/${config.accounts.size} ready • Next: $nextGlobal", style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = !config.paused, onCheckedChange = { onPausedChange(!it) })
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PermissionChip(
+                    granted = batteryOk,
+                    grantedLabel = "Battery OK",
+                    deniedLabel = "Fix Battery",
+                    onClick = {
+                        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                            data = Uri.parse("package:${context.packageName}")
+                        }
+                        runCatching { context.startActivity(intent) }
+                    }
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    PermissionChip(
+                        granted = exactOk,
+                        grantedLabel = "Exact Alarms OK",
+                        deniedLabel = "Allow Exact Alarms",
+                        onClick = {
+                            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                data = Uri.parse("package:${context.packageName}")
+                            }
+                            runCatching { context.startActivity(intent) }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionChip(granted: Boolean, grantedLabel: String, deniedLabel: String, onClick: () -> Unit) {
+    AssistChip(
+        onClick = onClick,
+        label = { Text(if (granted) grantedLabel else deniedLabel) },
+        leadingIcon = {
+            Icon(
+                if (granted) Icons.Default.CheckCircle else Icons.Default.Warning,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccountCard(
@@ -668,66 +671,79 @@ private fun AccountCard(
 
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(acc.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        if (acc.authorized) "Ready • ${acc.displayUser}" else "Not logged in",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (acc.authorized) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                    )
-                }
-                Switch(checked = acc.enabled, onCheckedChange = onToggle)
-            }
-
-            val badges = buildList {
-                if (!acc.windowStartOverride.isNullOrBlank() || !acc.windowEndOverride.isNullOrBlank()) add("Custom Window")
-                if (!acc.messageOverride.isNullOrBlank()) add("Custom Message")
-                if (!acc.groupsOverride.isNullOrEmpty()) add("${acc.groupsOverride.size} Custom Groups")
-                if (acc.apiId != 0) add("Custom API")
-                if (acc.shuffleGroupsOverride != null) add(if (acc.shuffleGroupsOverride) "Shuffle On" else "Shuffle Off")
-            }
-            if (badges.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    badges.forEach { b ->
-                        Text(
-                            "[$b]",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                }
-            }
-
+            AccountCardHeader(acc, onToggle)
+            AccountOverrideBadges(acc)
             Text("Next run: $nextRun", style = MaterialTheme.typography.bodySmall)
-            if (state?.lastSentDay != null) {
-                Text(
-                    "Last (${state.lastSentDay}): ${state.lastSentOk} sent, ${state.lastSentFailed} failed",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
+            AccountLastSent(state)
+            AccountCardActions(acc.authorized, onLogin, onRunNow, onEdit, onDelete)
+        }
+    }
+}
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = onLogin) {
-                    Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.size(4.dp))
-                    Text(if (acc.authorized) "Re-login" else "Login")
-                }
-                if (acc.authorized) {
-                    OutlinedButton(onClick = onRunNow) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("Run")
-                    }
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                IconButton(onClick = onEdit) {
-                    Icon(Icons.Default.Edit, contentDescription = "Edit Overrides")
-                }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete Account")
-                }
+@Composable
+private fun AccountCardHeader(account: AccountConfig, onToggle: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(account.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                if (account.authorized) "Ready • ${account.displayUser}" else "Not logged in",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (account.authorized) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+            )
+        }
+        Switch(checked = account.enabled, onCheckedChange = onToggle)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AccountOverrideBadges(account: AccountConfig) {
+    val badges = buildList {
+        if (!account.windowStartOverride.isNullOrBlank() || !account.windowEndOverride.isNullOrBlank()) add("Custom Window")
+        if (!account.messageOverride.isNullOrBlank()) add("Custom Message")
+        if (!account.groupsOverride.isNullOrEmpty()) add("${account.groupsOverride.size} Custom Groups")
+        if (account.apiId != 0) add("Custom API")
+        account.shuffleGroupsOverride?.let { add(if (it) "Shuffle On" else "Shuffle Off") }
+    }
+    if (badges.isNotEmpty()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            badges.forEach { badge ->
+                Text("[$badge]", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
             }
         }
+    }
+}
+
+@Composable
+private fun AccountLastSent(state: AccountState?) {
+    state?.lastSentDay?.let { day ->
+        Text("Last ($day): ${state.lastSentOk} sent, ${state.lastSentFailed} failed", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun AccountCardActions(
+    authorized: Boolean,
+    onLogin: () -> Unit,
+    onRunNow: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = onLogin) {
+            Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.size(4.dp))
+            Text(if (authorized) "Re-login" else "Login")
+        }
+        if (authorized) {
+            OutlinedButton(onClick = onRunNow) {
+                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                Text("Run")
+            }
+        }
+        Spacer(modifier = Modifier.weight(1f))
+        IconButton(onClick = onEdit) { Icon(Icons.Default.Edit, contentDescription = "Edit Overrides") }
+        IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Delete Account") }
     }
 }
 

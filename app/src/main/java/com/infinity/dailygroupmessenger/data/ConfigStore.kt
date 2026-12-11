@@ -181,7 +181,11 @@ class ConfigStore(context: Context) {
             if (dbDir.list()?.isNotEmpty() == true) {
                 dbDir.deleteRecursively()
                 File(dir, "files").deleteRecursively()
-                val name = accountName ?: loadConfig().accounts.firstOrNull { it.id == accountId }?.name ?: accountId
+                val name = listOfNotNull(
+                    accountName,
+                    loadConfig().accounts.firstOrNull { it.id == accountId }?.name,
+                    accountId
+                ).first()
                 updateConfig { cfg ->
                     cfg.copy(accounts = cfg.accounts.map {
                         if (it.id == accountId) it.copy(authorized = false, displayUser = "") else it
@@ -198,7 +202,7 @@ class ConfigStore(context: Context) {
         tmp.writeText(content)
         if (!tmp.renameTo(target)) {
             target.writeText(content)
-            tmp.delete()
+            if (tmp.exists()) check(tmp.delete()) { "Unable to remove temporary config file: ${tmp.name}" }
         }
     }
 

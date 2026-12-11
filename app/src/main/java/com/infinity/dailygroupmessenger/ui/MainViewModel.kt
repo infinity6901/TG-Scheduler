@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -281,86 +282,99 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         loginJob = viewModelScope.launch(Dispatchers.IO) {
             previous?.join()
+            if (!acquireLoginLock(acc, mutex, owner)) return@launch
+            runAccountLogin(acc, apiId, apiHash, owner, mutex)
+        }
+    }
 
-            // Never open a second TDLib client on the same directory (e.g. while a scheduled run is active).
-            var locked = false
-            val deadline = System.currentTimeMillis() + 45_000L
-            // A running channel forwarder holds the account open; ask it to hand it over.
-            AccountLocks.requestYield(acc.id)
-            try {
-                while (!locked && System.currentTimeMillis() < deadline) {
-                    locked = mutex.tryLock(owner)
-                    if (!locked) delay(500L)
-                }
-            } finally {
-                AccountLocks.releaseYield(acc.id)
+    private suspend fun acquireLoginLock(account: AccountConfig, mutex: Mutex, owner: Any): Boolean {
+        // Never open a second TDLib client on the same directory while a scheduled run is active.
+        AccountLocks.requestYield(account.id)
+        return try {
+            val deadline = System.currentTimeMillis() + LOGIN_LOCK_WAIT_MS
+            while (System.currentTimeMillis() < deadline) {
+                if (mutex.tryLock(owner)) return true
+                delay(LOGIN_LOCK_POLL_MS)
             }
-            if (!locked) {
-                _loginDialog.value = _loginDialog.value?.copy(
-                    step = AuthStep.Error("This account is busy (a send is running). Try again in a minute.")
-                )
-                return@launch
-            }
+            _loginDialog.value = _loginDialog.value?.copy(
+                step = AuthStep.Error("This account is busy (a send is running). Try again in a minute.")
+            )
+            false
+        } finally {
+            AccountLocks.releaseYield(account.id)
+        }
+    }
 
-            var session: TdAccountSession? = null
-            try {
-                if (acc.authorized) {
-                    // Re-login: end the old Telegram session first, then start from a clean slate.
-                    val old = TdAccountSession(
-                        baseDir = store.tdlibDirFor(acc.id),
-                        apiId = apiId,
-                        apiHash = apiHash,
-                        dbEncryptionKey = store.getOrCreateDbKey(acc.id, acc.name)
-                    )
-                    session = old
-                    old.start()
-                    if (old.waitUntilReady()) old.logOut()
-                    old.close()
-                    session = null
-                    store.wipeSessionFiles(acc.id)
-                    store.updateConfig { c ->
-                        c.copy(accounts = c.accounts.map {
-                            if (it.id == acc.id) it.copy(authorized = false, displayUser = "") else it
-                        })
-                    }
-                    scheduler.scheduleNextForAccount(acc.id)
-                    refresh()
-                }
+    private suspend fun runAccountLogin(
+        account: AccountConfig,
+        apiId: Int,
+        apiHash: String,
+        owner: Any,
+        mutex: Mutex
+    ) {
+        var session: TdAccountSession? = null
+        try {
+            if (account.authorized) resetExistingSession(account, apiId, apiHash, onSession = { session = it })
+            val fresh = createLoginSession(account, apiId, apiHash)
+            session = fresh
+            activeLoginSession = fresh
+            fresh.start()
 
-                val fresh = TdAccountSession(
-                    baseDir = store.tdlibDirFor(acc.id),
-                    apiId = apiId,
-                    apiHash = apiHash,
-                    dbEncryptionKey = store.getOrCreateDbKey(acc.id, acc.name)
-                )
-                session = fresh
-                activeLoginSession = fresh
-                fresh.start()
-
-                val ready = fresh.authStep
-                    .onEach { step -> _loginDialog.value = _loginDialog.value?.copy(step = step, errorText = null) }
-                    .first { it is AuthStep.Ready } as AuthStep.Ready
-
-                store.updateConfig { c ->
-                    c.copy(accounts = c.accounts.map {
-                        if (it.id == acc.id) it.copy(authorized = true, displayUser = ready.displayName) else it
-                    })
-                }
-                store.appendLog(acc.name, "Logged in as ${ready.displayName}")
-                fresh.close()
-                session = null
+            val ready = fresh.authStep
+                .onEach { step -> _loginDialog.value = _loginDialog.value?.copy(step = step, errorText = null) }
+                .first { it is AuthStep.Ready } as AuthStep.Ready
+            completeLogin(account, ready.displayName)
+            fresh.close()
+            session = null
+            activeLoginSession = null
+            scheduler.scheduleNextForAccount(account.id)
+            refresh()
+            _loginDialog.value = null
+        } finally {
+            withContext(NonCancellable) {
+                runCatching { session?.close() }
                 activeLoginSession = null
-                scheduler.scheduleNextForAccount(acc.id)
-                refresh()
-                _loginDialog.value = null
-            } finally {
-                withContext(NonCancellable) {
-                    runCatching { session?.close() }
-                    activeLoginSession = null
-                    if (mutex.holdsLock(owner)) mutex.unlock(owner)
-                }
+                if (mutex.holdsLock(owner)) mutex.unlock(owner)
             }
         }
+    }
+
+    private suspend fun resetExistingSession(
+        account: AccountConfig,
+        apiId: Int,
+        apiHash: String,
+        onSession: (TdAccountSession?) -> Unit
+    ) {
+        val old = createLoginSession(account, apiId, apiHash)
+        onSession(old)
+        old.start()
+        if (old.waitUntilReady()) old.logOut()
+        old.close()
+        onSession(null)
+        store.wipeSessionFiles(account.id)
+        store.updateConfig { config ->
+            config.copy(accounts = config.accounts.map {
+                if (it.id == account.id) it.copy(authorized = false, displayUser = "") else it
+            })
+        }
+        scheduler.scheduleNextForAccount(account.id)
+        refresh()
+    }
+
+    private fun createLoginSession(account: AccountConfig, apiId: Int, apiHash: String) = TdAccountSession(
+        baseDir = store.tdlibDirFor(account.id),
+        apiId = apiId,
+        apiHash = apiHash,
+        dbEncryptionKey = store.getOrCreateDbKey(account.id, account.name)
+    )
+
+    private fun completeLogin(account: AccountConfig, displayName: String) {
+        store.updateConfig { config ->
+            config.copy(accounts = config.accounts.map {
+                if (it.id == account.id) it.copy(authorized = true, displayUser = displayName) else it
+            })
+        }
+        store.appendLog(account.name, "Logged in as $displayName")
     }
 
     fun submitPhone(phone: String) {
@@ -410,6 +424,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private companion object {
+        const val LOGIN_LOCK_WAIT_MS = 45_000L
+        const val LOGIN_LOCK_POLL_MS = 500L
         /** Outlives the ViewModel so logout/cleanup finishes even if the screen is closed. */
         val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }

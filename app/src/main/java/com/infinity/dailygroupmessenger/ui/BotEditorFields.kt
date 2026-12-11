@@ -1,0 +1,348 @@
+package com.infinity.dailygroupmessenger.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import com.infinity.dailygroupmessenger.bot.forwarder.ForwarderConfig
+import com.infinity.dailygroupmessenger.bot.model.CleanCopyConfig
+import com.infinity.dailygroupmessenger.bot.model.JoinApproverConfig
+import com.infinity.dailygroupmessenger.bot.model.KeywordResponderConfig
+import com.infinity.dailygroupmessenger.bot.model.KeywordRule
+import com.infinity.dailygroupmessenger.bot.model.NativeModuleType
+import com.infinity.dailygroupmessenger.bot.model.QueuePosterConfig
+
+@Composable
+internal fun PythonScriptEditorFields(
+    botId: String,
+    scriptName: String,
+    envText: String,
+    onEnvTextChange: (String) -> Unit,
+    showSecrets: Boolean,
+    onToggleSecrets: () -> Unit,
+    onPickScript: () -> Unit,
+    onPickHelper: () -> Unit,
+    onPickEnv: () -> Unit
+) {
+    Text(
+        "Python runs in a separate companion app with no Android permissions, so it cannot read scheduler app files. " +
+            "Bots running together share the companion process and workspace; only run scripts you trust together. " +
+            "Use BOT_DATA_DIR for files or SQLite and bot_runtime.http_request() for HTTPS. The companion cannot " +
+            "use the network directly. print()/logging appear in the log console; call bot_runtime.should_stop() " +
+            "in long loops for a clean stop.",
+        style = MaterialTheme.typography.bodySmall
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Script: ${scriptName.ifBlank { "none" }}")
+            Text(
+                "Imported files land in filesDir/bots/${botId.take(8)}…/script.py",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        OutlinedButton(onClick = onPickScript) { Text("Import .py") }
+    }
+    OutlinedButton(onClick = onPickHelper) { Text("Import helper into extra/") }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Environment", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        TextButton(onClick = onToggleSecrets) { Text(if (showSecrets) "Hide secrets" else "Show secrets") }
+    }
+    OutlinedTextField(
+        value = envText,
+        onValueChange = onEnvTextChange,
+        label = { Text("KEY=VALUE per line") },
+        minLines = 4,
+        maxLines = 8,
+        visualTransformation = if (showSecrets) VisualTransformation.None else PasswordVisualTransformation(),
+        modifier = Modifier.fillMaxWidth()
+    )
+    OutlinedButton(onClick = onPickEnv) { Text("Import .env file") }
+}
+
+@Composable
+private fun QueuePosterFields(config: QueuePosterConfig, onChange: (QueuePosterConfig) -> Unit) {
+    OutlinedTextField(
+        value = config.adminUserIds.joinToString(", "),
+        onValueChange = { raw -> onChange(config.copy(adminUserIds = splitIds(raw).mapNotNull(String::toLongOrNull))) },
+        label = { Text("Admin user IDs (numeric)") }, modifier = Modifier.fillMaxWidth()
+    )
+    OutlinedTextField(
+        value = config.targetChatId, onValueChange = { onChange(config.copy(targetChatId = it.trim())) },
+        label = { Text("Target chat ID") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IntField(config.postsPerBatch, "Posts / batch", Modifier.weight(1f)) { onChange(config.copy(postsPerBatch = it)) }
+        IntField(config.intervalHours, "Every (hours)", Modifier.weight(1f)) { onChange(config.copy(intervalHours = it)) }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IntField(config.quietHoursStart, "Quiet start (0-23)", Modifier.weight(1f)) { onChange(config.copy(quietHoursStart = it.coerceIn(0, 23))) }
+        IntField(config.quietHoursEnd, "Quiet end (0-23)", Modifier.weight(1f)) { onChange(config.copy(quietHoursEnd = it.coerceIn(0, 23))) }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IntField(config.intervalMinutes, "Every (min, 0 = hours)", Modifier.weight(1f)) { onChange(config.copy(intervalMinutes = it.coerceIn(0, 1440))) }
+        IntField(config.randomMinMinutes, "Random min (min)", Modifier.weight(1f)) { onChange(config.copy(randomMinMinutes = it.coerceIn(0, 1440))) }
+        IntField(config.randomMaxMinutes, "Random max (min)", Modifier.weight(1f)) { onChange(config.copy(randomMaxMinutes = it.coerceIn(0, 1440))) }
+    }
+    OutlinedTextField(
+        value = config.quietHours, onValueChange = { onChange(config.copy(quietHours = it.trim())) },
+        label = { Text("Quiet hours HH:MM-HH:MM (blank = hours above, none = off)") },
+        singleLine = true, modifier = Modifier.fillMaxWidth()
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("tags", "full", "none").forEach { mode ->
+            FilterChip(selected = config.captionMode == mode, onClick = { onChange(config.copy(captionMode = mode)) }, label = { Text("Caption: $mode") })
+        }
+    }
+    OutlinedTextField(
+        value = config.extraHashtags, onValueChange = { onChange(config.copy(extraHashtags = it)) },
+        label = { Text("Extra hashtags added to every post") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Shuffle queue order", modifier = Modifier.weight(1f))
+        Switch(checked = config.shuffleQueue, onCheckedChange = { onChange(config.copy(shuffleQueue = it)) })
+    }
+}
+
+@Composable
+private fun KeywordResponderFields(config: KeywordResponderConfig, onChange: (KeywordResponderConfig) -> Unit) {
+    OutlinedTextField(
+        value = config.allowedChatIds.joinToString(", "), onValueChange = { onChange(config.copy(allowedChatIds = splitIds(it))) },
+        label = { Text("Allowed chat IDs (blank = all)") }, modifier = Modifier.fillMaxWidth()
+    )
+    config.rules.forEachIndexed { index, rule ->
+        KeywordRuleEditor(
+            rule = rule,
+            onChange = { updated -> onChange(config.copy(rules = config.rules.toMutableList().also { it[index] = updated })) },
+            onRemove = { onChange(config.copy(rules = config.rules.filterIndexed { i, _ -> i != index })) }
+        )
+    }
+    OutlinedButton(onClick = { onChange(config.copy(rules = config.rules + KeywordRule())) }) { Text("Add keyword rule") }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ForwarderEditorFields(
+    accounts: List<com.infinity.dailygroupmessenger.model.AccountConfig>,
+    config: ForwarderConfig,
+    onConfigChange: (ForwarderConfig) -> Unit
+) {
+    Text(
+        "Runs as one of your logged-in accounts and forwards new posts of the source channels (the account must " +
+            "have joined them) to the target. While a daily send or login needs the account, the forwarder pauses " +
+            "and then catches up.",
+        style = MaterialTheme.typography.bodySmall
+    )
+    Text("Account", fontWeight = FontWeight.SemiBold)
+    if (accounts.isEmpty()) {
+        Text("No accounts yet: add and log in one in the Schedule tab.", style = MaterialTheme.typography.bodySmall)
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        accounts.forEach { account ->
+            FilterChip(
+                selected = config.accountId == account.id,
+                onClick = { onConfigChange(config.copy(accountId = account.id)) },
+                label = { Text(account.name.ifBlank { account.id.take(6) } + if (account.authorized) "" else " (not logged in)") }
+            )
+        }
+    }
+    OutlinedTextField(
+        value = config.sources.joinToString("\n"),
+        onValueChange = { raw -> onConfigChange(config.copy(sources = raw.lines().map(String::trim).filter(String::isNotEmpty))) },
+        label = { Text("Source channels (one per line: @name or id)") },
+        minLines = 2,
+        maxLines = 5,
+        modifier = Modifier.fillMaxWidth()
+    )
+    OutlinedTextField(
+        value = config.target,
+        onValueChange = { onConfigChange(config.copy(target = it.trim())) },
+        label = { Text("Target (@your_queue_bot, @channel or id)") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth()
+    )
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Toggle(config.mediaOnly, "Media only") { onConfigChange(config.copy(mediaOnly = it)) }
+        Toggle(config.photosOnly, "Photos only") { onConfigChange(config.copy(photosOnly = it)) }
+        Toggle(config.skipForwards, "Skip forwarded") { onConfigChange(config.copy(skipForwards = it)) }
+        Toggle(config.skipLinks, "Skip links") { onConfigChange(config.copy(skipLinks = it)) }
+        Toggle(config.skipButtons, "Skip buttons") { onConfigChange(config.copy(skipButtons = it)) }
+        Toggle(config.dropAuthor, "No forward header") { onConfigChange(config.copy(dropAuthor = it)) }
+        Toggle(config.dryRun, "Dry run") { onConfigChange(config.copy(dryRun = it)) }
+    }
+    OutlinedTextField(
+        value = config.skipWords.joinToString(", "),
+        onValueChange = { raw -> onConfigChange(config.copy(skipWords = raw.split(',').map(String::trim).filter(String::isNotEmpty))) },
+        label = { Text("Skip posts containing (comma separated)") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth()
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IntField(config.forwardDelaySec, "Delay (s)", Modifier.weight(1f)) {
+            onConfigChange(config.copy(forwardDelaySec = it.coerceIn(0, 600)))
+        }
+        IntField(config.backfillOnStart, "Backfill last N on start", Modifier.weight(1f)) {
+            onConfigChange(config.copy(backfillOnStart = it.coerceIn(0, 500)))
+        }
+    }
+}
+
+@Composable
+private fun Toggle(selected: Boolean, label: String, onChange: (Boolean) -> Unit) {
+    FilterChip(selected = selected, onClick = { onChange(!selected) }, label = { Text(label) })
+}
+
+@Composable
+private fun IntField(value: Int, label: String, modifier: Modifier = Modifier, onValue: (Int) -> Unit) {
+    OutlinedTextField(
+        value = value.toString(),
+        onValueChange = { raw -> raw.filter(Char::isDigit).take(7).toIntOrNull()?.let(onValue) },
+        label = { Text(label) },
+        singleLine = true,
+        modifier = modifier.fillMaxWidth()
+    )
+}
+
+private fun splitIds(raw: String): List<String> = raw.split(',', '\n').map(String::trim).filter(String::isNotEmpty)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun NativeBotEditorFields(
+    module: NativeModuleType,
+    onModuleChange: (NativeModuleType) -> Unit,
+    token: String,
+    onTokenChange: (String) -> Unit,
+    tokenTest: TokenTestResult?,
+    onTestToken: () -> Unit,
+    joinCfg: JoinApproverConfig,
+    onJoinCfgChange: (JoinApproverConfig) -> Unit,
+    cleanCfg: CleanCopyConfig,
+    onCleanCfgChange: (CleanCopyConfig) -> Unit,
+    queueCfg: QueuePosterConfig,
+    onQueueCfgChange: (QueuePosterConfig) -> Unit,
+    keywordCfg: KeywordResponderConfig,
+    onKeywordCfgChange: (KeywordResponderConfig) -> Unit
+) {
+    Text("Module", fontWeight = FontWeight.SemiBold)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        NativeModuleType.entries.forEach { candidate ->
+            FilterChip(
+                selected = module == candidate,
+                onClick = { onModuleChange(candidate) },
+                label = { Text(moduleLabel(candidate)) }
+            )
+        }
+    }
+    OutlinedTextField(
+        value = token,
+        onValueChange = onTokenChange,
+        label = { Text("Bot token (from @BotFather)") },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        modifier = Modifier.fillMaxWidth()
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = onTestToken) { Text("Test Token") }
+        Spacer(Modifier.size(8.dp))
+        tokenTest?.let { result ->
+            Text(
+                result.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (result.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+            )
+        }
+    }
+    when (module) {
+        NativeModuleType.JOIN_APPROVER -> JoinApproverFields(joinCfg, onJoinCfgChange)
+        NativeModuleType.CLEAN_COPY -> CleanCopyFields(cleanCfg, onCleanCfgChange)
+        NativeModuleType.QUEUE_POSTER -> QueuePosterFields(queueCfg, onQueueCfgChange)
+        NativeModuleType.KEYWORD_RESPONDER -> KeywordResponderFields(keywordCfg, onKeywordCfgChange)
+    }
+}
+
+@Composable
+private fun JoinApproverFields(config: JoinApproverConfig, onChange: (JoinApproverConfig) -> Unit) {
+    OutlinedTextField(
+        value = config.targetChatIds.joinToString(", "),
+        onValueChange = { onChange(config.copy(targetChatIds = splitIds(it))) },
+        label = { Text("Chat IDs or @usernames (blank = all)") },
+        modifier = Modifier.fillMaxWidth()
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChip(
+            selected = config.mode == JoinApproverConfig.MODE_APPROVE_ALL,
+            onClick = { onChange(config.copy(mode = JoinApproverConfig.MODE_APPROVE_ALL)) },
+            label = { Text("Approve") }
+        )
+        FilterChip(
+            selected = config.mode == JoinApproverConfig.MODE_DECLINE_ALL,
+            onClick = { onChange(config.copy(mode = JoinApproverConfig.MODE_DECLINE_ALL)) },
+            label = { Text("Decline") }
+        )
+    }
+    IntField(config.delaySec, "Delay before action (seconds)") { onChange(config.copy(delaySec = it)) }
+    OutlinedTextField(
+        value = config.welcomeDmText,
+        onValueChange = { onChange(config.copy(welcomeDmText = it)) },
+        label = { Text("Welcome DM text (optional)") },
+        minLines = 2,
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+@Composable
+private fun CleanCopyFields(config: CleanCopyConfig, onChange: (CleanCopyConfig) -> Unit) {
+    OutlinedTextField(
+        value = config.sourceChatIds.joinToString(", "),
+        onValueChange = { onChange(config.copy(sourceChatIds = splitIds(it))) },
+        label = { Text("Source chat IDs/@usernames (blank = all)") },
+        modifier = Modifier.fillMaxWidth()
+    )
+    OutlinedTextField(
+        value = config.destChatId,
+        onValueChange = { onChange(config.copy(destChatId = it.trim())) },
+        label = { Text("Destination chat ID") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth()
+    )
+    OutlinedTextField(
+        value = config.requiredHashtags.joinToString(", "),
+        onValueChange = { onChange(config.copy(requiredHashtags = splitIds(it))) },
+        label = { Text("Required hashtags (all must match)") },
+        modifier = Modifier.fillMaxWidth()
+    )
+    OutlinedTextField(
+        value = config.blockedWords.joinToString(", "),
+        onValueChange = { onChange(config.copy(blockedWords = splitIds(it))) },
+        label = { Text("Blocked words") },
+        modifier = Modifier.fillMaxWidth()
+    )
+    OutlinedTextField(
+        value = config.footerText,
+        onValueChange = { onChange(config.copy(footerText = it)) },
+        label = { Text("Footer appended to captions") },
+        modifier = Modifier.fillMaxWidth()
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Strip original caption", modifier = Modifier.weight(1f))
+        Switch(checked = config.stripCaption, onCheckedChange = { onChange(config.copy(stripCaption = it)) })
+    }
+}

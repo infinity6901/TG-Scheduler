@@ -10,6 +10,7 @@ val runtimeHasReleaseSigning = runtimeStoreFile != null &&
     !System.getenv("RELEASE_KEY_ALIAS").isNullOrBlank() &&
     !System.getenv("RELEASE_KEY_PASSWORD").isNullOrBlank()
 val botPythonVersion = providers.gradleProperty("botPythonVersion").get()
+val coroutinesAndroidVersion = providers.gradleProperty("coroutinesAndroidVersion").get()
 
 android {
     namespace = "com.infinity.dailygroupmessenger.botruntime"
@@ -68,5 +69,5 @@ chaquopy {
 
 dependencies {
     implementation(project(":bot-runtime-api"))
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:$coroutinesAndroidVersion")
 }

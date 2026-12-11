@@ -525,7 +525,7 @@ def run_bot(bot_id, script_path, env_json, work_dir_arg, data_dir_arg, extra_dir
     env = _bot_environment(bot_id, env_json, work_dir_arg, data_dir_arg, extra_dir)
     _install_thread_hook()
     current = threading.current_thread()
-    entry, stop_event = _register_bot_run(bot_id, sink, current)
+    entry, stop_event = _register_bot_run(bot_id, sink)
     previous = _enter_bot_context(current, bot_id, env, sink, stop_event, entry, host_bridge,
                                   extra_dir, work_dir_arg)
     try:
@@ -548,7 +548,7 @@ def _bot_environment(bot_id, env_json, work_dir, data_dir, extra_dir):
     return env
 
 
-def _register_bot_run(bot_id, sink, current):
+def _register_bot_run(bot_id, sink):
     me = threading.get_ident()
     stop_event = threading.Event()
     entry = {

@@ -206,32 +206,10 @@ class PythonBotRunner(override val botId: String) : BotRunner {
 
     private suspend fun bindRuntime(context: Context): IBotRuntimeService =
         suspendCancellableCoroutine { continuation ->
-            val signing = context.packageManager.checkSignatures(context.packageName, RUNTIME_PACKAGE)
-            if (signing != PackageManager.SIGNATURE_MATCH) {
-                continuation.resumeWith(Result.failure(
-                    IllegalStateException("Install the matching TG Scheduler Python Runtime companion APK")
-                ))
-                return@suspendCancellableCoroutine
+            check(context.packageManager.checkSignatures(context.packageName, RUNTIME_PACKAGE) == PackageManager.SIGNATURE_MATCH) {
+                "Install the matching TG Scheduler Python Runtime companion APK"
             }
-            val connection = object : ServiceConnection {
-                override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                    val remote = IBotRuntimeService.Stub.asInterface(binder)
-                    service = remote
-                    if (continuation.isActive) continuation.resume(remote)
-                }
-
-                override fun onServiceDisconnected(name: ComponentName) {
-                    service = null
-                    hostBridgeStub?.revoke()
-                    if (active.get() && !stopping.get()) {
-                        val message = "Isolated Python runtime process disconnected"
-                        log("ERROR", message)
-                        updateStatus(BotStatus.ERROR, message)
-                        finishUnexpectedly()
-                        finished.complete(message)
-                    }
-                }
-            }
+            val connection = newServiceConnection(continuation)
             runtimeConnection = connection
             val intent = Intent().setComponent(ComponentName(RUNTIME_PACKAGE, RUNTIME_SERVICE))
             try {
@@ -242,17 +220,46 @@ class PythonBotRunner(override val botId: String) : BotRunner {
                 return@suspendCancellableCoroutine
             }
             continuation.invokeOnCancellation { unbindRuntime() }
-            scope.launch {
-                try {
-                    withTimeout(BIND_TIMEOUT_MS) { while (continuation.isActive && service == null) kotlinx.coroutines.delay(25) }
-                } catch (e: Throwable) {
-                    if (continuation.isActive) continuation.resumeWith(Result.failure(
-                        IllegalStateException("Could not connect to the Python runtime companion", e)
-                    ))
-                    unbindRuntime()
-                }
+            awaitRuntimeConnection(continuation)
+        }
+
+    private fun newServiceConnection(continuation: kotlinx.coroutines.CancellableContinuation<IBotRuntimeService>) =
+        object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                val remote = IBotRuntimeService.Stub.asInterface(binder)
+                service = remote
+                if (continuation.isActive) continuation.resume(remote)
+            }
+
+            override fun onServiceDisconnected(name: ComponentName) {
+                service = null
+                hostBridgeStub?.revoke()
+                if (active.get() && !stopping.get()) onRuntimeDisconnected()
             }
         }
+
+    private fun onRuntimeDisconnected() {
+        val message = "Isolated Python runtime process disconnected"
+        log("ERROR", message)
+        updateStatus(BotStatus.ERROR, message)
+        finishUnexpectedly()
+        finished.complete(message)
+    }
+
+    private fun awaitRuntimeConnection(continuation: kotlinx.coroutines.CancellableContinuation<IBotRuntimeService>) {
+        scope.launch {
+            try {
+                withTimeout(BIND_TIMEOUT_MS) {
+                    while (continuation.isActive && service == null) kotlinx.coroutines.delay(25)
+                }
+            } catch (e: Throwable) {
+                if (continuation.isActive) continuation.resumeWith(Result.failure(
+                    IllegalStateException("Could not connect to the Python runtime companion", e)
+                ))
+                unbindRuntime()
+            }
+        }
+    }
 
     @Volatile private var runtimeConnection: ServiceConnection? = null
 

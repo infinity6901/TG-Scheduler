@@ -187,7 +187,7 @@ class PythonRuntimeService : Service() {
                 require(entries <= MAX_ARCHIVE_ENTRIES) { "Bot workspace archive has too many files" }
                 val output = archiveEntryTarget(entry.name, data, extra, importData)
                 totalBytes += copyArchiveEntry(zip, entry.isDirectory, output)
-                require(totalBytes <= MAX_ARCHIVE_BYTES) { "Bot workspace archive exceeds 32 MiB" }
+                require(totalBytes <= MAX_ARCHIVE_BYTES) { ARCHIVE_TOO_LARGE_MESSAGE }
                 zip.closeEntry()
             }
         }
@@ -226,7 +226,7 @@ class PythonRuntimeService : Service() {
                 val count = zip.read(buffer)
                 if (count < 0) break
                 totalBytes += count
-                require(totalBytes <= MAX_ARCHIVE_BYTES) { "Bot workspace archive exceeds 32 MiB" }
+                require(totalBytes <= MAX_ARCHIVE_BYTES) { ARCHIVE_TOO_LARGE_MESSAGE }
                 out.write(buffer, 0, count)
             }
         }
@@ -237,7 +237,7 @@ class PythonRuntimeService : Service() {
         var totalBytes = 0L
         while (zip.read() >= 0) {
             totalBytes++
-            require(totalBytes <= MAX_ARCHIVE_BYTES) { "Bot workspace archive exceeds 32 MiB" }
+            require(totalBytes <= MAX_ARCHIVE_BYTES) { ARCHIVE_TOO_LARGE_MESSAGE }
         }
         return totalBytes
     }
@@ -284,6 +284,7 @@ class PythonRuntimeService : Service() {
         const val MAX_ERROR_CHARS = 16 * 1024
         const val MAX_LOG_CHARS = 16 * 1024
         const val MAX_ARCHIVE_BYTES = 32L * 1024 * 1024
+        const val ARCHIVE_TOO_LARGE_MESSAGE = "Bot workspace archive exceeds 32 MiB"
         const val MAX_ARCHIVE_ENTRIES = 4_096
         const val STOP_SIGNAL_RETRIES = 50
         const val STOP_SIGNAL_INTERVAL_MS = 100L

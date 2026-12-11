@@ -84,7 +84,7 @@ else
 fi
 
 echo "=== TDLib Native Smoke Check ==="
-adb shell run-as "$PKG" am broadcast -n "${PKG}/.debug.TdSmokeReceiver" -a "${PKG}.TDLIB_SMOKE" > "$OUT_DIR/ci-logs/tdlib-smoke-broadcast.log" 2>&1 || true
+adb shell run-as "$PKG" am broadcast --user 0 -n "${PKG}/.debug.TdSmokeReceiver" -a "${PKG}.TDLIB_SMOKE" > "$OUT_DIR/ci-logs/tdlib-smoke-broadcast.log" 2>&1 || true
 SMOKE_RESULT=""
 for _ in $(seq 1 30); do
   adb logcat -d > "$OUT_DIR/ci-logs/tdlib-smoke.log" 2>&1 || true

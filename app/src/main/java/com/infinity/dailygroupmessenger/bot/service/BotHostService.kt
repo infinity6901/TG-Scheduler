@@ -20,6 +20,7 @@ import androidx.core.app.ServiceCompat
 import com.infinity.dailygroupmessenger.bot.data.BotHostSettings
 import com.infinity.dailygroupmessenger.bot.data.BotHostSettingsStore
 import com.infinity.dailygroupmessenger.bot.data.BotStore
+import com.infinity.dailygroupmessenger.bot.data.windowAllows
 import com.infinity.dailygroupmessenger.bot.data.HeartbeatMode
 import com.infinity.dailygroupmessenger.bot.runtime.BotManager
 import com.infinity.dailygroupmessenger.bot.runtime.NetworkMonitor
@@ -106,7 +107,7 @@ class BotHostService : Service() {
     private fun startBots() {
         val store = BotStore(applicationContext)
         store.loadBots()
-            .filter { it.enabled }
+            .filter { it.enabled && it.windowAllows() }
             .forEach { bot -> BotManager.start(applicationContext, bot) }
     }
 

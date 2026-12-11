@@ -15,6 +15,7 @@ import com.infinity.dailygroupmessenger.bot.model.BotLogLine
 import com.infinity.dailygroupmessenger.bot.model.BotRunState
 import com.infinity.dailygroupmessenger.bot.nativeengine.TelegramBotApiClient
 import com.infinity.dailygroupmessenger.bot.runtime.BotManager
+import com.infinity.dailygroupmessenger.bot.service.BotWindowScheduler
 import com.infinity.dailygroupmessenger.bot.runtime.TokenScrubber
 import com.infinity.dailygroupmessenger.bot.service.BotHostService
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +65,8 @@ class BotsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refresh() {
         _bots.value = store.loadBots()
+        // Bots were added, edited or removed: keep the run-window alarm in step.
+        BotWindowScheduler.reschedule(getApplication())
     }
 
     fun logsFor(botId: String): StateFlow<List<BotLogLine>> = BotManager.logsFor(botId)

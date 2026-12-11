@@ -147,7 +147,7 @@ Goal: a bot can act only as itself, and a stolen token is no longer possible.
    `bot-hosting-runtime/bot-runtime/src/main/python/bot_runtime.py` as `telegram(method, **params)`.
 3. Added a destination allowlist to `HostBridge.httpRequest`, defaulting to `api.telegram.org`, so a
    compromised bot cannot ship data to an arbitrary endpoint.
-4. Added a best-effort per-bot disk quota in `bot_runtime.write_data`/`delete_data`
+4. Added a best-effort accounting limit (not a hard quota) in `bot_runtime.write_data`/`delete_data`
    (`_MAX_BOT_DISK_BYTES`, 32 MiB), tracked per data-directory. Note: this is defense in depth — raw
    `open()` calls bypass it, and true per-app quotas are unavailable to a normal Android app. The
    companion workspace archive is additionally capped at 32 MiB on import.
@@ -180,15 +180,15 @@ fixed pool is used rather than dynamic names.
    occupied slot.
 3. Not implemented: `Binder.getCallingUid()` caller pinning. The signature permission already
    restricts binding to the host app (same signing key), so this is redundant in practice.
-4. `PythonBotRunner.start` pins each bot to a deterministic slot
-   (`Math.abs(botId.hashCode()) % poolSize`) so a bot restarts on the same CPython interpreter, and
-   releases it on stop/failure. Slots are not leased with retry: if the pinned slot is occupied, the
-   start fails with a clear error rather than silently sharing a slot.
+4. `PythonBotRunner.start` leases a slot from `SlotPool`: the slot the bot id hashes to
+   (`Math.floorMod(botId.hashCode(), poolSize)`) when free, otherwise the first free slot. The lease
+   is held while the bot runs and released on stop, failure or runtime disconnect. Two bots whose ids
+   collide therefore get different slots instead of failing.
 5. Not implemented: hard reset (`exitProcess(0)` after threads fail to wind down). A stuck slot
    currently holds until the bot's threads exit naturally; this can be added later using
    `bot_host.live_thread_count(bot_id)`.
-6. The pool is fixed at 4 slots. Overflow is refused with a clear status ("No Python runtime slot
-   available") when the pinned slot is occupied; extra bots never silently share a slot.
+6. The pool is fixed at 4 slots, so at most four Python bots run at once. A fifth start fails with
+   "All 4 Python runtime slots are in use"; extra bots never silently share a slot.
 
 What this fixes: shared `sys.modules`, `sys.stdout`, `builtins` and `os.environ`; cross-bot
 `stop_bot`; one bot's uncaught crash or native abort killing the others; LMK reclaiming one bot

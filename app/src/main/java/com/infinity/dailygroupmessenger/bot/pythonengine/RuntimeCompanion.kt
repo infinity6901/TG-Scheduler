@@ -25,6 +25,9 @@ object RuntimeCompanion {
         "${SERVICE_NAME}3"
     )
 
+    /** Process slots currently leased to running Python bots. */
+    val slots = SlotPool(SLOT_SERVICE_CLASSES.size)
+
     fun requestDeleteBotData(context: Context, botId: String) {
         val app = context.applicationContext
         if (app.packageManager.checkSignatures(app.packageName, PACKAGE_NAME) != PackageManager.SIGNATURE_MATCH) {

@@ -40,19 +40,27 @@ object DbKeyVault {
         if (enc.exists()) {
             val key = runCatching { decrypt(enc.readBytes()) }.getOrNull()
             if (key != null && key.size == KEY_BYTES) return Loaded(key, fresh = false)
-            enc.delete()
+            deleteFile(enc, "unreadable encrypted database key")
         } else if (legacy.exists() && legacy.length() == KEY_BYTES.toLong()) {
             val key = legacy.readBytes()
             enc.writeBytes(encrypt(key))
             legacy.writeBytes(ByteArray(KEY_BYTES))
-            legacy.delete()
+            deleteFile(legacy, "migrated legacy database key")
             return Loaded(key, fresh = false)
         }
 
-        legacy.delete()
+        deleteIfPresent(legacy, "invalid legacy database key")
         val key = ByteArray(KEY_BYTES).also { SecureRandom().nextBytes(it) }
         enc.writeBytes(encrypt(key))
         return Loaded(key, fresh = true)
+    }
+
+    private fun deleteIfPresent(file: File, description: String) {
+        if (file.exists()) deleteFile(file, description)
+    }
+
+    private fun deleteFile(file: File, description: String) {
+        check(file.delete()) { "Unable to delete $description" }
     }
 
     private fun wrapKey(): SecretKey {

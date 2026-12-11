@@ -86,7 +86,7 @@ import java.util.Locale
 private const val ENGINE_PYTHON_LABEL = "Python 3.13"
 private const val ENGINE_NATIVE_LABEL = "Kotlin Native"
 
-private fun moduleLabel(module: NativeModuleType?): String = when (module) {
+internal fun moduleLabel(module: NativeModuleType?): String = when (module) {
     NativeModuleType.JOIN_APPROVER -> "Join Approver"
     NativeModuleType.CLEAN_COPY -> "Clean Copy"
     NativeModuleType.QUEUE_POSTER -> "Queue Poster"
@@ -601,429 +601,40 @@ private fun BotEditorDialog(
                         )
                     }
 
-                    if (bot.engine == BotEngineType.PYTHON_SCRIPT) {
-                        item {
-                            Text(
-                                "Python runs in a separate companion app with no Android permissions, so it cannot " +
-                                    "read scheduler app files. Bots running together share the companion process " +
-                                    "and workspace; only run scripts you trust together. Use BOT_DATA_DIR for files " +
-                                    "or SQLite and bot_runtime.http_request() for HTTPS. The companion cannot " +
-                                    "use the network directly. print()/logging appear in the log console; call " +
-                                    "bot_runtime.should_stop() in long loops for a clean stop.",
-                                style = MaterialTheme.typography.bodySmall
+                    when (bot.engine) {
+                        BotEngineType.PYTHON_SCRIPT -> item {
+                            PythonScriptEditorFields(
+                                botId = bot.id,
+                                scriptName = scriptName,
+                                envText = envText,
+                                onEnvTextChange = { envText = it },
+                                showSecrets = showSecrets,
+                                onToggleSecrets = { showSecrets = !showSecrets },
+                                onPickScript = { scriptPicker.launch(arrayOf("*/*")) },
+                                onPickHelper = { helperPicker.launch(arrayOf("*/*")) },
+                                onPickEnv = { envPicker.launch(arrayOf("*/*")) }
                             )
                         }
-                        item {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("Script: ${scriptName.ifBlank { "none" }}")
-                                    Text(
-                                        "Imported files land in filesDir/bots/${bot.id.take(8)}…/script.py",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                OutlinedButton(onClick = { scriptPicker.launch(arrayOf("*/*")) }) {
-                                    Text("Import .py")
-                                }
-                            }
+                        BotEngineType.ACCOUNT_FORWARDER -> item {
+                            ForwarderEditorFields(fwdAccounts, fwdCfg) { fwdCfg = it }
                         }
-                        item {
-                            OutlinedButton(onClick = { helperPicker.launch(arrayOf("*/*")) }) {
-                                Text("Import helper into extra/")
-                            }
-                        }
-                        item {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Environment", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                TextButton(onClick = { showSecrets = !showSecrets }) {
-                                    Text(if (showSecrets) "Hide secrets" else "Show secrets")
-                                }
-                            }
-                        }
-                        item {
-                            OutlinedTextField(
-                                value = envText,
-                                onValueChange = { envText = it },
-                                label = { Text("KEY=VALUE per line") },
-                                minLines = 4,
-                                maxLines = 8,
-                                visualTransformation = if (showSecrets) VisualTransformation.None else PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth()
+                        BotEngineType.KOTLIN_NATIVE -> item {
+                            NativeBotEditorFields(
+                                module = module,
+                                onModuleChange = { module = it },
+                                token = token,
+                                onTokenChange = { token = it; vm.clearTokenTest() },
+                                tokenTest = tokenTest,
+                                onTestToken = { vm.testToken(token) },
+                                joinCfg = joinCfg,
+                                onJoinCfgChange = { joinCfg = it },
+                                cleanCfg = cleanCfg,
+                                onCleanCfgChange = { cleanCfg = it },
+                                queueCfg = queueCfg,
+                                onQueueCfgChange = { queueCfg = it },
+                                keywordCfg = keywordCfg,
+                                onKeywordCfgChange = { keywordCfg = it }
                             )
-                        }
-                        item {
-                            OutlinedButton(onClick = { envPicker.launch(arrayOf("*/*")) }) {
-                                Text("Import .env file")
-                            }
-                        }
-                    } else if (bot.engine == BotEngineType.ACCOUNT_FORWARDER) {
-                        item {
-                            Text(
-                                "Runs as one of your logged-in accounts and forwards new posts of the source " +
-                                    "channels (the account must have joined them) to the target. While a daily " +
-                                    "send or login needs the account, the forwarder pauses and then catches up.",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        item {
-                            Text("Account", fontWeight = FontWeight.SemiBold)
-                            if (fwdAccounts.isEmpty()) {
-                                Text("No accounts yet: add and log in one in the Schedule tab.", style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                        item {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                fwdAccounts.forEach { acc ->
-                                    FilterChip(
-                                        selected = fwdCfg.accountId == acc.id,
-                                        onClick = { fwdCfg = fwdCfg.copy(accountId = acc.id) },
-                                        label = { Text(acc.name.ifBlank { acc.id.take(6) } + if (acc.authorized) "" else " (not logged in)") }
-                                    )
-                                }
-                            }
-                        }
-                        item {
-                            OutlinedTextField(
-                                value = fwdCfg.sources.joinToString("\n"),
-                                onValueChange = { raw ->
-                                    fwdCfg = fwdCfg.copy(sources = raw.lines().map { it.trim() }.filter { it.isNotEmpty() })
-                                },
-                                label = { Text("Source channels (one per line: @name or id)") },
-                                minLines = 2,
-                                maxLines = 5,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        item {
-                            OutlinedTextField(
-                                value = fwdCfg.target,
-                                onValueChange = { fwdCfg = fwdCfg.copy(target = it.trim()) },
-                                label = { Text("Target (@your_queue_bot, @channel or id)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        item {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(selected = fwdCfg.mediaOnly, onClick = { fwdCfg = fwdCfg.copy(mediaOnly = !fwdCfg.mediaOnly) }, label = { Text("Media only") })
-                                FilterChip(selected = fwdCfg.photosOnly, onClick = { fwdCfg = fwdCfg.copy(photosOnly = !fwdCfg.photosOnly) }, label = { Text("Photos only") })
-                                FilterChip(selected = fwdCfg.skipForwards, onClick = { fwdCfg = fwdCfg.copy(skipForwards = !fwdCfg.skipForwards) }, label = { Text("Skip forwarded") })
-                                FilterChip(selected = fwdCfg.skipLinks, onClick = { fwdCfg = fwdCfg.copy(skipLinks = !fwdCfg.skipLinks) }, label = { Text("Skip links") })
-                                FilterChip(selected = fwdCfg.skipButtons, onClick = { fwdCfg = fwdCfg.copy(skipButtons = !fwdCfg.skipButtons) }, label = { Text("Skip buttons") })
-                                FilterChip(selected = fwdCfg.dropAuthor, onClick = { fwdCfg = fwdCfg.copy(dropAuthor = !fwdCfg.dropAuthor) }, label = { Text("No forward header") })
-                                FilterChip(selected = fwdCfg.dryRun, onClick = { fwdCfg = fwdCfg.copy(dryRun = !fwdCfg.dryRun) }, label = { Text("Dry run") })
-                            }
-                        }
-                        item {
-                            OutlinedTextField(
-                                value = fwdCfg.skipWords.joinToString(", "),
-                                onValueChange = { raw ->
-                                    fwdCfg = fwdCfg.copy(skipWords = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() })
-                                },
-                                label = { Text("Skip posts containing (comma separated)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        item {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                IntField(
-                                    value = fwdCfg.forwardDelaySec,
-                                    label = "Delay (s)",
-                                    modifier = Modifier.weight(1f),
-                                    onValue = { fwdCfg = fwdCfg.copy(forwardDelaySec = it.coerceIn(0, 600)) }
-                                )
-                                IntField(
-                                    value = fwdCfg.backfillOnStart,
-                                    label = "Backfill last N on start",
-                                    modifier = Modifier.weight(1f),
-                                    onValue = { fwdCfg = fwdCfg.copy(backfillOnStart = it.coerceIn(0, 500)) }
-                                )
-                            }
-                        }
-                    } else {
-                        item {
-                            Text("Module", fontWeight = FontWeight.SemiBold)
-                        }
-                        item {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                NativeModuleType.entries.forEach { candidate ->
-                                    FilterChip(
-                                        selected = module == candidate,
-                                        onClick = { module = candidate },
-                                        label = { Text(moduleLabel(candidate)) }
-                                    )
-                                }
-                            }
-                        }
-                        item {
-                            OutlinedTextField(
-                                value = token,
-                                onValueChange = { token = it; vm.clearTokenTest() },
-                                label = { Text("Bot token (from @BotFather)") },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        item {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedButton(onClick = { vm.testToken(token) }) { Text("Test Token") }
-                                Spacer(Modifier.size(8.dp))
-                                tokenTest?.let { result ->
-                                    Text(
-                                        result.message,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (result.ok) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.error
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                        when (module) {
-                            NativeModuleType.JOIN_APPROVER -> {
-                                item {
-                                    OutlinedTextField(
-                                        value = joinCfg.targetChatIds.joinToString(", "),
-                                        onValueChange = { raw ->
-                                            joinCfg = joinCfg.copy(targetChatIds = splitIds(raw))
-                                        },
-                                        label = { Text("Chat IDs or @usernames (blank = all)") },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                item {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        FilterChip(
-                                            selected = joinCfg.mode == JoinApproverConfig.MODE_APPROVE_ALL,
-                                            onClick = { joinCfg = joinCfg.copy(mode = JoinApproverConfig.MODE_APPROVE_ALL) },
-                                            label = { Text("Approve") }
-                                        )
-                                        FilterChip(
-                                            selected = joinCfg.mode == JoinApproverConfig.MODE_DECLINE_ALL,
-                                            onClick = { joinCfg = joinCfg.copy(mode = JoinApproverConfig.MODE_DECLINE_ALL) },
-                                            label = { Text("Decline") }
-                                        )
-                                    }
-                                }
-                                item {
-                                    IntField(
-                                        value = joinCfg.delaySec,
-                                        label = "Delay before action (seconds)",
-                                        onValue = { joinCfg = joinCfg.copy(delaySec = it) }
-                                    )
-                                }
-                                item {
-                                    OutlinedTextField(
-                                        value = joinCfg.welcomeDmText,
-                                        onValueChange = { joinCfg = joinCfg.copy(welcomeDmText = it) },
-                                        label = { Text("Welcome DM text (optional)") },
-                                        minLines = 2,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            }
-                            NativeModuleType.CLEAN_COPY -> {
-                                item {
-                                    OutlinedTextField(
-                                        value = cleanCfg.sourceChatIds.joinToString(", "),
-                                        onValueChange = { cleanCfg = cleanCfg.copy(sourceChatIds = splitIds(it)) },
-                                        label = { Text("Source chat IDs/@usernames (blank = all)") },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                item {
-                                    OutlinedTextField(
-                                        value = cleanCfg.destChatId,
-                                        onValueChange = { cleanCfg = cleanCfg.copy(destChatId = it.trim()) },
-                                        label = { Text("Destination chat ID") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                item {
-                                    OutlinedTextField(
-                                        value = cleanCfg.requiredHashtags.joinToString(", "),
-                                        onValueChange = { cleanCfg = cleanCfg.copy(requiredHashtags = splitIds(it)) },
-                                        label = { Text("Required hashtags (all must match)") },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                item {
-                                    OutlinedTextField(
-                                        value = cleanCfg.blockedWords.joinToString(", "),
-                                        onValueChange = { cleanCfg = cleanCfg.copy(blockedWords = splitIds(it)) },
-                                        label = { Text("Blocked words") },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                item {
-                                    OutlinedTextField(
-                                        value = cleanCfg.footerText,
-                                        onValueChange = { cleanCfg = cleanCfg.copy(footerText = it) },
-                                        label = { Text("Footer appended to captions") },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                item {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Strip original caption", modifier = Modifier.weight(1f))
-                                        Switch(
-                                            checked = cleanCfg.stripCaption,
-                                            onCheckedChange = { cleanCfg = cleanCfg.copy(stripCaption = it) }
-                                        )
-                                    }
-                                }
-                            }
-                            NativeModuleType.QUEUE_POSTER -> {
-                                item {
-                                    OutlinedTextField(
-                                        value = queueCfg.adminUserIds.joinToString(", "),
-                                        onValueChange = { raw ->
-                                            queueCfg = queueCfg.copy(
-                                                adminUserIds = splitIds(raw).mapNotNull { it.toLongOrNull() }
-                                            )
-                                        },
-                                        label = { Text("Admin user IDs (numeric)") },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                item {
-                                    OutlinedTextField(
-                                        value = queueCfg.targetChatId,
-                                        onValueChange = { queueCfg = queueCfg.copy(targetChatId = it.trim()) },
-                                        label = { Text("Target chat ID") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                item {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        IntField(
-                                            value = queueCfg.postsPerBatch,
-                                            label = "Posts / batch",
-                                            modifier = Modifier.weight(1f),
-                                            onValue = { queueCfg = queueCfg.copy(postsPerBatch = it) }
-                                        )
-                                        IntField(
-                                            value = queueCfg.intervalHours,
-                                            label = "Every (hours)",
-                                            modifier = Modifier.weight(1f),
-                                            onValue = { queueCfg = queueCfg.copy(intervalHours = it) }
-                                        )
-                                    }
-                                }
-                                item {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        IntField(
-                                            value = queueCfg.quietHoursStart,
-                                            label = "Quiet start (0-23)",
-                                            modifier = Modifier.weight(1f),
-                                            onValue = { queueCfg = queueCfg.copy(quietHoursStart = it.coerceIn(0, 23)) }
-                                        )
-                                        IntField(
-                                            value = queueCfg.quietHoursEnd,
-                                            label = "Quiet end (0-23)",
-                                            modifier = Modifier.weight(1f),
-                                            onValue = { queueCfg = queueCfg.copy(quietHoursEnd = it.coerceIn(0, 23)) }
-                                        )
-                                    }
-                                }
-                                item {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        IntField(
-                                            value = queueCfg.intervalMinutes,
-                                            label = "Every (min, 0 = hours)",
-                                            modifier = Modifier.weight(1f),
-                                            onValue = { queueCfg = queueCfg.copy(intervalMinutes = it.coerceIn(0, 1440)) }
-                                        )
-                                        IntField(
-                                            value = queueCfg.randomMinMinutes,
-                                            label = "Random min (min)",
-                                            modifier = Modifier.weight(1f),
-                                            onValue = { queueCfg = queueCfg.copy(randomMinMinutes = it.coerceIn(0, 1440)) }
-                                        )
-                                        IntField(
-                                            value = queueCfg.randomMaxMinutes,
-                                            label = "Random max (min)",
-                                            modifier = Modifier.weight(1f),
-                                            onValue = { queueCfg = queueCfg.copy(randomMaxMinutes = it.coerceIn(0, 1440)) }
-                                        )
-                                    }
-                                }
-                                item {
-                                    OutlinedTextField(
-                                        value = queueCfg.quietHours,
-                                        onValueChange = { queueCfg = queueCfg.copy(quietHours = it.trim()) },
-                                        label = { Text("Quiet hours HH:MM-HH:MM (blank = hours above, none = off)") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                item {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        listOf("tags", "full", "none").forEach { mode ->
-                                            FilterChip(
-                                                selected = queueCfg.captionMode == mode,
-                                                onClick = { queueCfg = queueCfg.copy(captionMode = mode) },
-                                                label = { Text("Caption: $mode") }
-                                            )
-                                        }
-                                    }
-                                }
-                                item {
-                                    OutlinedTextField(
-                                        value = queueCfg.extraHashtags,
-                                        onValueChange = { queueCfg = queueCfg.copy(extraHashtags = it) },
-                                        label = { Text("Extra hashtags added to every post") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                item {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Shuffle queue order", modifier = Modifier.weight(1f))
-                                        Switch(
-                                            checked = queueCfg.shuffleQueue,
-                                            onCheckedChange = { queueCfg = queueCfg.copy(shuffleQueue = it) }
-                                        )
-                                    }
-                                }
-                            }
-                            NativeModuleType.KEYWORD_RESPONDER -> {
-                                item {
-                                    OutlinedTextField(
-                                        value = keywordCfg.allowedChatIds.joinToString(", "),
-                                        onValueChange = { keywordCfg = keywordCfg.copy(allowedChatIds = splitIds(it)) },
-                                        label = { Text("Allowed chat IDs (blank = all)") },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                itemsIndexed(keywordCfg.rules) { index, rule ->
-                                    KeywordRuleEditor(
-                                        rule = rule,
-                                        onChange = { updated ->
-                                            keywordCfg = keywordCfg.copy(
-                                                rules = keywordCfg.rules.toMutableList().also { it[index] = updated }
-                                            )
-                                        },
-                                        onRemove = {
-                                            keywordCfg = keywordCfg.copy(
-                                                rules = keywordCfg.rules.filterIndexed { i, _ -> i != index }
-                                            )
-                                        }
-                                    )
-                                }
-                                item {
-                                    OutlinedButton(onClick = {
-                                        keywordCfg = keywordCfg.copy(rules = keywordCfg.rules + KeywordRule())
-                                    }) { Text("Add keyword rule") }
-                                }
-                            }
                         }
                     }
 
@@ -1053,7 +664,7 @@ private fun BotEditorDialog(
 }
 
 @Composable
-private fun KeywordRuleEditor(
+internal fun KeywordRuleEditor(
     rule: KeywordRule,
     onChange: (KeywordRule) -> Unit,
     onRemove: () -> Unit

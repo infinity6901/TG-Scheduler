@@ -29,10 +29,6 @@ val hasReleaseSigning = releaseStoreFilePath != null &&
     !System.getenv("RELEASE_KEY_ALIAS").isNullOrBlank() &&
     !System.getenv("RELEASE_KEY_PASSWORD").isNullOrBlank()
 
-dependencyLocking {
-    lockAllConfigurations()
-}
-
 android {
     namespace = "com.infinity.dailygroupmessenger"
     compileSdk = 35

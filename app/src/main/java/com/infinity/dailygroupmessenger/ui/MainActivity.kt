@@ -27,6 +27,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -210,7 +214,7 @@ private fun AppScreen(vm: MainViewModel, botsVm: BotsViewModel) {
                     selected = tab == 2,
                     onClick = { tab = 2 },
                     icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
-                    label = { Text("Settings") }
+                    label = { Text("Schedule") }
                 )
                 NavigationBarItem(
                     selected = tab == 3,
@@ -234,7 +238,8 @@ private fun AppScreen(vm: MainViewModel, botsVm: BotsViewModel) {
                     onLogin = { vm.startLogin(it) },
                     onEdit = { editingAccountId = it.id },
                     onRunNow = { vm.runNow(it) },
-                    onDeleteRequest = { deletingAccountId = it.id }
+                    onDeleteRequest = { deletingAccountId = it.id },
+                    onAdd = { showAddAccount = true }
                 )
                 1 -> BotsScreen(
                     vm = botsVm,
@@ -437,7 +442,8 @@ private fun AccountsTab(
     onLogin: (AccountConfig) -> Unit,
     onEdit: (AccountConfig) -> Unit,
     onRunNow: (String) -> Unit,
-    onDeleteRequest: (AccountConfig) -> Unit
+    onDeleteRequest: (AccountConfig) -> Unit,
+    onAdd: () -> Unit
 ) {
     if (config.accounts.isEmpty()) {
         Column(
@@ -445,9 +451,26 @@ private fun AccountsTab(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("No accounts added yet", style = MaterialTheme.typography.titleMedium)
+            Icon(
+                Icons.Default.Group,
+                contentDescription = null,
+                modifier = Modifier.size(48.dp),
+                tint = MaterialTheme.colorScheme.outline
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text("No accounts yet", style = MaterialTheme.typography.titleMedium)
             Spacer(modifier = Modifier.height(6.dp))
-            Text("Tap + to add your first Telegram account.", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "Add a Telegram account to send your daily message.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(onClick = onAdd) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.size(6.dp))
+                Text("Add account")
+            }
         }
         return
     }
@@ -492,16 +515,27 @@ private fun ScheduleApiCard(
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Telegram API & Daily Window", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = apiId, onValueChange = onApiIdChange, label = { Text("API ID") }, modifier = Modifier.weight(1f), singleLine = true)
+                OutlinedTextField(value = apiId, onValueChange = onApiIdChange, label = { Text("API ID") }, modifier = Modifier.weight(1f), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 OutlinedTextField(value = apiHash, onValueChange = onApiHashChange, label = { Text("API Hash") }, modifier = Modifier.weight(1.4f), singleLine = true)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = windowStart, onValueChange = onWindowStartChange, label = { Text("Start (HH:MM)") }, isError = !ScheduleCalculator.isValidTime(windowStart), modifier = Modifier.weight(1f), singleLine = true)
-                OutlinedTextField(value = windowEnd, onValueChange = onWindowEndChange, label = { Text("End (HH:MM)") }, isError = !ScheduleCalculator.isValidTime(windowEnd), modifier = Modifier.weight(1f), singleLine = true)
+                OutlinedTextField(value = windowStart, onValueChange = onWindowStartChange, label = { Text("Start (HH:MM)") }, isError = !ScheduleCalculator.isValidTime(windowStart), supportingText = if (!ScheduleCalculator.isValidTime(windowStart)) ({ Text("Use 24-hour HH:MM") }) else null, modifier = Modifier.weight(1f), singleLine = true)
+                OutlinedTextField(value = windowEnd, onValueChange = onWindowEndChange, label = { Text("End (HH:MM)") }, isError = !ScheduleCalculator.isValidTime(windowEnd), supportingText = if (!ScheduleCalculator.isValidTime(windowEnd)) ({ Text("Use 24-hour HH:MM") }) else null, modifier = Modifier.weight(1f), singleLine = true)
             }
+            val delaysOk = ScheduleFormValidation.delaysValid(minDelay, maxDelay)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = minDelay, onValueChange = onMinDelayChange, label = { Text("Min delay (s)") }, modifier = Modifier.weight(1f), singleLine = true)
-                OutlinedTextField(value = maxDelay, onValueChange = onMaxDelayChange, label = { Text("Max delay (s)") }, modifier = Modifier.weight(1f), singleLine = true)
+                OutlinedTextField(
+                    value = minDelay, onValueChange = onMinDelayChange, label = { Text("Min delay (s)") },
+                    isError = !delaysOk, modifier = Modifier.weight(1f), singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+                OutlinedTextField(
+                    value = maxDelay, onValueChange = onMaxDelayChange, label = { Text("Max delay (s)") },
+                    isError = !delaysOk,
+                    supportingText = if (!delaysOk) ({ Text("Must be at least the minimum") }) else null,
+                    modifier = Modifier.weight(1f), singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("Shuffle group order each run", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
@@ -550,7 +584,8 @@ private fun ScheduleSaveButton(
 ) {
     Button(
         modifier = Modifier.fillMaxWidth(),
-        enabled = ScheduleCalculator.isValidTime(windowStart) && ScheduleCalculator.isValidTime(windowEnd),
+        enabled = ScheduleCalculator.isValidTime(windowStart) && ScheduleCalculator.isValidTime(windowEnd) &&
+            ScheduleFormValidation.delaysValid(minDelay, maxDelay),
         onClick = {
             viewModel.saveSettingsAndReschedule(
                 ScheduleSettings(
@@ -575,7 +610,7 @@ private fun ScheduleSaveButton(
 private fun UpcomingRunsCard(accounts: List<AccountConfig>, states: Map<String, AccountState>, paused: Boolean, formatter: DateTimeFormatter) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Upcoming Per-Account Runs", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text("Upcoming runs", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             accounts.forEach { account ->
                 val nextText = states[account.id]?.plannedEpochMs?.let {
                     Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(formatter)
@@ -689,11 +724,15 @@ private fun AccountCardHeader(account: AccountConfig, onToggle: (Boolean) -> Uni
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.weight(1f)) {
             Text(account.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text(
-                if (account.authorized) "Ready • ${account.displayUser}" else "Not logged in",
-                style = MaterialTheme.typography.bodySmall,
-                color = if (account.authorized) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-            )
+            val statusColor = if (account.authorized) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(8.dp).background(statusColor, CircleShape))
+                Text(
+                    if (account.authorized) "Ready • ${account.displayUser}" else "Not logged in",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = statusColor
+                )
+            }
         }
         Switch(checked = account.enabled, onCheckedChange = onToggle)
     }
@@ -712,7 +751,14 @@ private fun AccountOverrideBadges(account: AccountConfig) {
     if (badges.isNotEmpty()) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             badges.forEach { badge ->
-                Text("[$badge]", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                Text(
+                    badge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(50))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                )
             }
         }
     }
@@ -721,7 +767,11 @@ private fun AccountOverrideBadges(account: AccountConfig) {
 @Composable
 private fun AccountLastSent(state: AccountState?) {
     state?.lastSentDay?.let { day ->
-        Text("Last ($day): ${state.lastSentOk} sent, ${state.lastSentFailed} failed", style = MaterialTheme.typography.bodySmall)
+        Text(
+            "Last run ($day): ${state.lastSentOk} sent, ${state.lastSentFailed} failed",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (state.lastSentFailed > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -734,20 +784,31 @@ private fun AccountCardActions(
     onDelete: () -> Unit
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedButton(onClick = onLogin) {
-            Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.size(4.dp))
-            Text(if (authorized) "Re-login" else "Login")
+        if (authorized) {
+            OutlinedButton(onClick = onLogin) {
+                Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.size(4.dp))
+                Text("Re-login")
+            }
+        } else {
+            Button(onClick = onLogin) {
+                Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.size(4.dp))
+                Text("Log in")
+            }
         }
         if (authorized) {
             OutlinedButton(onClick = onRunNow) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                Text("Run")
+                Spacer(modifier = Modifier.size(4.dp))
+                Text("Run now")
             }
         }
         Spacer(modifier = Modifier.weight(1f))
         IconButton(onClick = onEdit) { Icon(Icons.Default.Edit, contentDescription = "Edit Overrides") }
-        IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Delete Account") }
+        IconButton(onClick = onDelete) {
+            Icon(Icons.Default.Delete, contentDescription = "Delete account", tint = MaterialTheme.colorScheme.error)
+        }
     }
 }
 

@@ -4,8 +4,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
-import java.net.URL
-import java.util.Random
+import java.net.URI
+import java.security.SecureRandom
 
 data class BotSendResult(
     val delivered: Int = 0,
@@ -19,6 +19,7 @@ data class BotSendResult(
  * response means Telegram accepted the message for delivery.
  */
 class BotApiSender {
+    private val secureRandom = SecureRandom()
 
     suspend fun sendToChats(
         token: String,
@@ -36,7 +37,7 @@ class BotApiSender {
         sentChats.forEachIndexed { index, chatId ->
             if (index > 0) {
                 val span = (maxDelaySec - minDelaySec).coerceAtLeast(0)
-                delay((minDelaySec * 1_000L) + Random().nextInt(span + 1).toLong())
+                delay((minDelaySec * 1_000L) + secureRandom.nextInt(span + 1).toLong())
             }
             val ok = try {
                 sendOne(token, chatId, message)
@@ -71,7 +72,7 @@ class BotApiSender {
 
     private suspend fun sendOnce(token: String, chatId: String, text: String, html: Boolean) {
         val url = "https://api.telegram.org/bot${token}/sendMessage"
-        val conn = URL(url).openConnection() as HttpURLConnection
+        val conn = URI.create(url).toURL().openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
         conn.connectTimeout = 15_000
         conn.readTimeout = 30_000
@@ -95,9 +96,7 @@ class BotApiSender {
         } else {
             ""
         }
-        if (code != 200) {
-            throw IllegalStateException("Telegram Bot API error $code: $errorBody")
-        }
+        check(code == 200) { "Telegram Bot API error $code: $errorBody" }
     }
 
     private fun jsonString(value: String): String = buildString {

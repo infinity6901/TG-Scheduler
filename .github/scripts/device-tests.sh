@@ -32,7 +32,7 @@ echo "=== Cold Launch ==="
 adb shell am start -W -n "$ACTIVITY" > "$OUT_DIR/ci-logs/launch.log" 2>&1
 sleep 3
 PID=$(adb shell pidof "$PKG" | tr -d '\r\n' || true)
-if [ -n "$PID" ]; then
+if [[ -n "$PID" ]]; then
   record emulator-launch PASS 0 "Cold launch succeeded (pid=$PID)"
 else
   record emulator-launch FAIL 1 "App process not running after cold launch"
@@ -58,14 +58,14 @@ for i in $(seq 1 "$CYCLES"); do
   sleep 1
 
   PID=$(adb shell pidof "$PKG" | tr -d '\r\n' || true)
-  if [ -z "$PID" ]; then
+  if [[ -z "$PID" ]]; then
     CYCLE_OK=0
     echo "App died during cycle $i" >> "$OUT_DIR/ci-logs/lifecycle.log"
     break
   fi
 done
 
-if [ "$CYCLE_OK" -eq 1 ]; then
+if [[ "$CYCLE_OK" -eq 1 ]]; then
   record emulator-lifecycle PASS 0 "Survived $CYCLES background/rotate/lock cycles"
 else
   record emulator-lifecycle FAIL 1 "App process died during lifecycle stress cycles"
@@ -77,14 +77,14 @@ sleep 1
 adb shell am start -W -n "$ACTIVITY" > "$OUT_DIR/ci-logs/restart.log" 2>&1
 sleep 2
 PID=$(adb shell pidof "$PKG" | tr -d '\r\n' || true)
-if [ -n "$PID" ]; then
+if [[ -n "$PID" ]]; then
   record emulator-restart PASS 0 "Process force-stop + cold restart succeeded (pid=$PID)"
 else
   record emulator-restart FAIL 1 "App failed to relaunch after force-stop"
 fi
 
 echo "=== TDLib Native Smoke Check ==="
-adb shell am broadcast -n "${PKG}/.debug.TdSmokeReceiver" -a "${PKG}.TDLIB_SMOKE" > "$OUT_DIR/ci-logs/tdlib-smoke-broadcast.log" 2>&1 || true
+adb shell run-as "$PKG" am broadcast -n "${PKG}/.debug.TdSmokeReceiver" -a "${PKG}.TDLIB_SMOKE" > "$OUT_DIR/ci-logs/tdlib-smoke-broadcast.log" 2>&1 || true
 SMOKE_RESULT=""
 for _ in $(seq 1 30); do
   adb logcat -d > "$OUT_DIR/ci-logs/tdlib-smoke.log" 2>&1 || true
@@ -92,7 +92,7 @@ for _ in $(seq 1 30); do
   if grep -q "TDLIB_SMOKE_FAIL" "$OUT_DIR/ci-logs/tdlib-smoke.log"; then SMOKE_RESULT="FAIL"; break; fi
   sleep 2
 done
-if [ "$SMOKE_RESULT" = "OK" ]; then
+if [[ "$SMOKE_RESULT" == "OK" ]]; then
   record emulator-tdlib PASS 0 "TDLib native library loaded and a client initialised"
 else
   record emulator-tdlib FAIL 1 "TDLib smoke check failed (${SMOKE_RESULT:-timeout}); see tdlib-smoke.log"
@@ -105,11 +105,11 @@ adb logcat -d -b crash > "$OUT_DIR/logcat-crash.txt" || true
 # Only count crashes/ANRs of THIS app (system processes on the emulator can crash for unrelated reasons).
 CRASHED=0
 for f in "$OUT_DIR/messenger-logcat.txt" "$OUT_DIR/logcat-crash.txt"; do
-  [ -s "$f" ] || continue
+  [[ -s "$f" ]] || continue
   if grep -A4 "FATAL EXCEPTION" "$f" | grep -q "Process: ${PKG}"; then CRASHED=1; fi
   if grep -q "ANR in ${PKG}" "$f"; then CRASHED=1; fi
 done
-if [ "$CRASHED" -eq 1 ]; then
+if [[ "$CRASHED" -eq 1 ]]; then
   record emulator-crash-check FAIL 1 "Detected crash or ANR of ${PKG} in emulator logcat"
 else
   record emulator-crash-check PASS 0 "Zero app crashes or ANRs detected in logcat"

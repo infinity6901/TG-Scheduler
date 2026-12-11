@@ -11,6 +11,9 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.infinity.dailygroupmessenger.data.ConfigStore
+import com.infinity.dailygroupmessenger.model.AccountConfig
+import com.infinity.dailygroupmessenger.model.AccountState
+import com.infinity.dailygroupmessenger.model.AppConfig
 import com.infinity.dailygroupmessenger.receiver.DailyAlarmReceiver
 import com.infinity.dailygroupmessenger.scheduler.AlarmScheduler
 import com.infinity.dailygroupmessenger.scheduler.ScheduleCalculator
@@ -30,6 +33,24 @@ import java.time.ZonedDateTime
 import java.util.concurrent.atomic.AtomicInteger
 
 class SendWorkerService : Service() {
+
+    private data class SendPlan(
+        val apiId: Int,
+        val apiHash: String,
+        val groups: List<String>,
+        val message: String
+    )
+
+    private data class RunRequest(
+        val store: ConfigStore,
+        val scheduler: AlarmScheduler,
+        val accountId: String,
+        val runDay: String,
+        val manual: Boolean,
+        val config: AppConfig,
+        val account: AccountConfig,
+        val previousState: AccountState?
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = AtomicInteger(0)
@@ -116,42 +137,11 @@ class SendWorkerService : Service() {
     ) {
         val cfg = store.loadConfig()
         val acc = cfg.accounts.firstOrNull { it.id == accountId } ?: return
-        val state = store.loadStates()[accountId]
+        val request = RunRequest(store, scheduler, accountId, runDay, manual, cfg, acc, store.loadStates()[accountId])
 
-        if (!manual) {
-            if (cfg.paused || !acc.enabled || !acc.authorized) {
-                store.appendLog(acc.name, "Skipped: scheduler paused, account disabled or logged out.")
-                scheduler.scheduleNextForAccount(accountId)
-                return
-            }
-            if (state?.lastSentDay == runDay) {
-                store.appendLog(acc.name, "Skipped: already sent for $runDay.")
-                scheduler.scheduleNextForAccount(accountId)
-                return
-            }
-        }
-
-        val apiId = if (acc.apiId != 0) acc.apiId else cfg.defaultApiId
-        val apiHash = acc.apiHash.ifBlank { cfg.defaultApiHash }
-        val rawMessage = acc.messageOverride?.takeIf { it.isNotBlank() } ?: cfg.message
-        val baseGroups = acc.groupsOverride?.takeIf { it.isNotEmpty() } ?: cfg.groups
-        val shuffle = acc.shuffleGroupsOverride ?: cfg.shuffleGroups
-        val groups = if (shuffle) baseGroups.shuffled() else baseGroups
-
-        if (apiId == 0 || apiHash.isBlank()) {
-            store.appendLog(acc.name, "Missing API ID or API Hash; skipping $runDay.", "ERROR")
-            if (!manual) markDayDone(store, accountId, runDay, ok = 0, failed = 0)
-            scheduler.scheduleNextForAccount(accountId)
-            return
-        }
-        if (rawMessage.isBlank() || groups.isEmpty()) {
-            store.appendLog(acc.name, "No message or groups configured; skipping $runDay.", "WARN")
-            if (!manual) markDayDone(store, accountId, runDay, ok = 0, failed = 0)
-            scheduler.scheduleNextForAccount(accountId)
-            return
-        }
-
-        val message = ScheduleCalculator.expandMessageTemplate(rawMessage, ZonedDateTime.now())
+        if (skipScheduledRun(request)) return
+        val plan = createSendPlan(request) ?: return
+        val groups = plan.groups
 
         // Wake lock sized to the run: per-group delay + confirmation wait + connect/close slack.
         val wakeMs = ((groups.size * (cfg.maxDelayBetweenGroupsSec + 15L) + 240L) * 1000L)
@@ -167,8 +157,8 @@ class SendWorkerService : Service() {
             // Created inside the try so a Keystore/IO failure is retried instead of ending the daily chain.
             val s = TdAccountSession(
                 baseDir = store.tdlibDirFor(acc.id),
-                apiId = apiId,
-                apiHash = apiHash,
+                apiId = plan.apiId,
+                apiHash = plan.apiHash,
                 dbEncryptionKey = store.getOrCreateDbKey(acc.id, acc.name)
             )
             session = s
@@ -189,7 +179,7 @@ class SendWorkerService : Service() {
 
             val summary = s.sendToGroups(
                 groups = groups,
-                message = message,
+                message = plan.message,
                 minDelaySec = cfg.minDelayBetweenGroupsSec,
                 maxDelaySec = cfg.maxDelayBetweenGroupsSec,
                 onLog = { level, text -> store.appendLog(acc.name, text, level) }
@@ -223,6 +213,44 @@ class SendWorkerService : Service() {
                 scheduler.scheduleNextForAccount(accountId)
             }
         }
+    }
+
+    private fun skipScheduledRun(request: RunRequest): Boolean {
+        if (request.manual) return false
+        val reason = when {
+            request.config.paused || !request.account.enabled || !request.account.authorized ->
+                "Skipped: scheduler paused, account disabled or logged out."
+            request.previousState?.lastSentDay == request.runDay -> "Skipped: already sent for ${request.runDay}."
+            else -> return false
+        }
+        request.store.appendLog(request.account.name, reason)
+        request.scheduler.scheduleNextForAccount(request.accountId)
+        return true
+    }
+
+    private fun createSendPlan(request: RunRequest): SendPlan? {
+        val store = request.store
+        val scheduler = request.scheduler
+        val account = request.account
+        val apiId = account.apiId.takeIf { it != 0 } ?: request.config.defaultApiId
+        val apiHash = account.apiHash.ifBlank { request.config.defaultApiHash }
+        val rawMessage = account.messageOverride?.takeIf { it.isNotBlank() } ?: request.config.message
+        val baseGroups = account.groupsOverride?.takeIf { it.isNotEmpty() } ?: request.config.groups
+        val shouldShuffle = account.shuffleGroupsOverride ?: request.config.shuffleGroups
+        val groups = if (shouldShuffle) baseGroups.shuffled() else baseGroups
+        val invalidReason = when {
+            apiId == 0 || apiHash.isBlank() -> "Missing API ID or API Hash; skipping ${request.runDay}."
+            rawMessage.isBlank() || groups.isEmpty() -> "No message or groups configured; skipping ${request.runDay}."
+            else -> null
+        }
+        if (invalidReason != null) {
+            store.appendLog(account.name, invalidReason, if (apiId == 0 || apiHash.isBlank()) "ERROR" else "WARN")
+            if (!request.manual) markDayDone(store, request.accountId, request.runDay, ok = 0, failed = 0)
+            scheduler.scheduleNextForAccount(request.accountId)
+            return null
+        }
+        val message = ScheduleCalculator.expandMessageTemplate(rawMessage, ZonedDateTime.now())
+        return SendPlan(apiId, apiHash, groups, message)
     }
 
     /** A day only counts as "sent" when at least one message went out; otherwise retry a few times. */

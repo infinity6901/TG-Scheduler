@@ -2,7 +2,7 @@
 set -euo pipefail
 
 APK="${1:?Usage: verify-apk.sh <path-to-apk>}"
-test -s "$APK" || { echo "APK is missing or empty: $APK"; exit 1; }
+[[ -s "$APK" ]] || { echo "APK is missing or empty: $APK"; exit 1; }
 
 BUILD_TOOLS=$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n1)
 AAPT2="$BUILD_TOOLS/aapt2"

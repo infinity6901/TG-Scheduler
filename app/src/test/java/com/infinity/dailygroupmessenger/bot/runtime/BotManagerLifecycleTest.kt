@@ -263,7 +263,7 @@ class BotManagerLifecycleTest {
             onLog: (String, String) -> Unit
         ) {
             startCount++
-            if (failStart) throw IllegalArgumentException("start failed")
+            require(!failStart) { "start failed" }
             delay(30)
             _status.value = _status.value.copy(status = BotStatus.RUNNING, startedAtEpochMs = System.currentTimeMillis())
             if (selfTerminate) {

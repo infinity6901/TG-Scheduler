@@ -7,6 +7,9 @@ import android.content.Intent
 import android.os.Build
 import com.infinity.dailygroupmessenger.data.ConfigStore
 import com.infinity.dailygroupmessenger.model.AccountConfig
+import com.infinity.dailygroupmessenger.model.AccountState
+import com.infinity.dailygroupmessenger.model.AppConfig
+import com.infinity.dailygroupmessenger.model.BotConfig
 import com.infinity.dailygroupmessenger.receiver.DailyAlarmReceiver
 import com.infinity.dailygroupmessenger.ui.MainActivity
 import java.time.Instant
@@ -33,66 +36,70 @@ class AlarmScheduler(private val context: Context) {
         val cfg = store.loadConfig()
         val states = store.loadStates()
         val now = ZonedDateTime.now(ZoneId.systemDefault())
+        cfg.accounts.forEach { scheduleAccount(it, cfg, states, now, forceRepick) }
+        cfg.bots.forEach { scheduleBot(it, cfg.paused, states, now, forceRepick) }
+    }
 
-        for (acc in cfg.accounts) {
-            if (cfg.paused || !acc.enabled || !acc.authorized) {
-                cancelForAccount(acc.id)
-                if (cfg.paused) {
-                    store.updateState(acc.id) { it.copy(plannedDay = null, plannedEpochMs = null) }
-                }
-                continue
-            }
-            val startStr = acc.windowStartOverride?.takeIf { ScheduleCalculator.isValidTime(it) } ?: cfg.windowStart
-            val endStr = acc.windowEndOverride?.takeIf { ScheduleCalculator.isValidTime(it) } ?: cfg.windowEnd
-            if (!ScheduleCalculator.isValidTime(startStr) || !ScheduleCalculator.isValidTime(endStr)) {
-                store.appendLog(acc.name, "Invalid timeframe ($startStr–$endStr).", "ERROR")
-                continue
-            }
-
-            val prev = states[acc.id]
-            val planned = ScheduleCalculator.resolveNextRun(
-                now = now,
-                windowStart = startStr,
-                windowEnd = endStr,
-                lastSentDay = prev?.lastSentDay,
-                savedPlannedEpochMs = if (forceRepick) null else prev?.plannedEpochMs
-            )
-            store.updateState(acc.id) {
-                it.copy(plannedDay = planned.runDay, plannedEpochMs = planned.epochMs, retryCount = 0)
-            }
-            setAlarm(acc.id, planned.runDay, planned.epochMs, DailyAlarmReceiver.ACTION_SEND_DAILY, DailyAlarmReceiver.EXTRA_ACCOUNT_ID)
-            store.appendLog(acc.name, "Scheduled for ${pretty(planned.epochMs)}")
+    private fun scheduleAccount(
+        account: AccountConfig,
+        config: AppConfig,
+        states: Map<String, AccountState>,
+        now: ZonedDateTime,
+        forceRepick: Boolean
+    ) {
+        if (config.paused || !account.enabled || !account.authorized) {
+            cancelForAccount(account.id)
+            if (config.paused) store.updateState(account.id) { it.copy(plannedDay = null, plannedEpochMs = null) }
+            return
         }
-
-        for (bot in cfg.bots) {
-            if (cfg.paused || !bot.enabled || bot.token.isBlank() || bot.chatIds.isEmpty()) {
-                cancelBot(bot.id)
-                if (cfg.paused) {
-                    store.updateState(bot.id) { it.copy(plannedDay = null, plannedEpochMs = null) }
-                }
-                continue
-            }
-            val startStr = bot.windowStart
-            val endStr = bot.windowEnd
-            if (!ScheduleCalculator.isValidTime(startStr) || !ScheduleCalculator.isValidTime(endStr)) {
-                store.appendLog(bot.name, "Invalid timeframe ($startStr–$endStr).", "ERROR")
-                continue
-            }
-
-            val prev = states[bot.id]
-            val planned = ScheduleCalculator.resolveNextRun(
-                now = now,
-                windowStart = startStr,
-                windowEnd = endStr,
-                lastSentDay = prev?.lastSentDay,
-                savedPlannedEpochMs = if (forceRepick) null else prev?.plannedEpochMs
-            )
-            store.updateState(bot.id) {
-                it.copy(plannedDay = planned.runDay, plannedEpochMs = planned.epochMs, retryCount = 0)
-            }
-            setAlarm(bot.id, planned.runDay, planned.epochMs, DailyAlarmReceiver.ACTION_SEND_DAILY_BOT, DailyAlarmReceiver.EXTRA_BOT_ID)
-            store.appendLog(bot.name, "Scheduled for ${pretty(planned.epochMs)}")
+        val start = account.windowStartOverride?.takeIf { ScheduleCalculator.isValidTime(it) } ?: config.windowStart
+        val end = account.windowEndOverride?.takeIf { ScheduleCalculator.isValidTime(it) } ?: config.windowEnd
+        if (!ScheduleCalculator.isValidTime(start) || !ScheduleCalculator.isValidTime(end)) {
+            store.appendLog(account.name, "Invalid timeframe ($start–$end).", "ERROR")
+            return
         }
+        val planned = ScheduleCalculator.resolveNextRun(
+            now = now,
+            windowStart = start,
+            windowEnd = end,
+            lastSentDay = states[account.id]?.lastSentDay,
+            savedPlannedEpochMs = if (forceRepick) null else states[account.id]?.plannedEpochMs
+        )
+        store.updateState(account.id) {
+            it.copy(plannedDay = planned.runDay, plannedEpochMs = planned.epochMs, retryCount = 0)
+        }
+        setAlarm(account.id, planned.runDay, planned.epochMs, DailyAlarmReceiver.ACTION_SEND_DAILY, DailyAlarmReceiver.EXTRA_ACCOUNT_ID)
+        store.appendLog(account.name, "Scheduled for ${pretty(planned.epochMs)}")
+    }
+
+    private fun scheduleBot(
+        bot: BotConfig,
+        paused: Boolean,
+        states: Map<String, AccountState>,
+        now: ZonedDateTime,
+        forceRepick: Boolean
+    ) {
+        if (paused || !bot.enabled || bot.token.isBlank() || bot.chatIds.isEmpty()) {
+            cancelBot(bot.id)
+            if (paused) store.updateState(bot.id) { it.copy(plannedDay = null, plannedEpochMs = null) }
+            return
+        }
+        if (!ScheduleCalculator.isValidTime(bot.windowStart) || !ScheduleCalculator.isValidTime(bot.windowEnd)) {
+            store.appendLog(bot.name, "Invalid timeframe (${bot.windowStart}–${bot.windowEnd}).", "ERROR")
+            return
+        }
+        val planned = ScheduleCalculator.resolveNextRun(
+            now = now,
+            windowStart = bot.windowStart,
+            windowEnd = bot.windowEnd,
+            lastSentDay = states[bot.id]?.lastSentDay,
+            savedPlannedEpochMs = if (forceRepick) null else states[bot.id]?.plannedEpochMs
+        )
+        store.updateState(bot.id) {
+            it.copy(plannedDay = planned.runDay, plannedEpochMs = planned.epochMs, retryCount = 0)
+        }
+        setAlarm(bot.id, planned.runDay, planned.epochMs, DailyAlarmReceiver.ACTION_SEND_DAILY_BOT, DailyAlarmReceiver.EXTRA_BOT_ID)
+        store.appendLog(bot.name, "Scheduled for ${pretty(planned.epochMs)}")
     }
 
     fun scheduleNextForAccount(accountId: String) {

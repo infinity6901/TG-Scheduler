@@ -54,7 +54,7 @@ class NativeBotRunner(override val botId: String) : BotRunner {
     ) {
         if (scope != null) return
         logSink = onLog
-        if (config.botToken.isBlank()) throw IllegalArgumentException("Bot token is empty")
+        require(config.botToken.isNotBlank()) { "Bot token is empty" }
         val mod = NativeModules.create(config, workDir)
             ?: throw IllegalArgumentException("No native module configured")
         val api = TelegramBotApiClient(config.botToken)
@@ -124,74 +124,11 @@ class NativeBotRunner(override val botId: String) : BotRunner {
     }
 
     private suspend fun pollLoop(mod: NativeBotModule, api: TelegramBotApiClient) {
-        var offset: Long? = null
-        var backoff = Backoff.INITIAL_MS
         try {
-            try {
-                val me = api.getMe()
-                val handle = me.username?.let { "@$it" } ?: me.id.toString()
-                log("INFO", "Authenticated with Telegram as $handle.")
-                updateStatus(BotStatus.RUNNING)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: TelegramApiException) {
-                if (e.code in 400..499) {
-                    // Invalid / revoked token etc.: restarting cannot fix this.
-                    log("ERROR", "Bot API error ${e.code}: ${e.message}")
-                    updateStatus(BotStatus.ERROR, e.message, fatal = true)
-                    finishUnexpectedly()
-                    return
-                }
-                log("WARN", "Telegram unavailable (${e.message}); polling loop will keep retrying.")
-                updateStatus(BotStatus.RECONNECTING, e.message)
-            } catch (e: Exception) {
-                // Offline at start (e.g. right after boot): the poll loop reconnects with backoff.
-                log("WARN", "Cannot reach Telegram yet (${e.message ?: e.javaClass.simpleName}); will keep retrying.")
-                updateStatus(BotStatus.RECONNECTING, e.message)
-            }
+            if (!authenticate(api)) return
             mod.onStart(api, ::log)
-
-            while (true) {
-                try {
-                    val updates = api.getUpdates(offset, timeoutSec = 25, allowedUpdates = mod.allowedUpdates)
-                    backoff = Backoff.INITIAL_MS
-                    lastPollMs = System.currentTimeMillis()
-                    if (_status.value.status != BotStatus.RUNNING) updateStatus(BotStatus.RUNNING)
-                    for (update in updates) {
-                        update.number("update_id")?.let { offset = it + 1 }
-                        try {
-                            mod.onUpdate(api, update, ::log)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            log("ERROR", "Update handler failed: ${e.message}")
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: TelegramConflictException) {
-                    log("ERROR", "409 Conflict: ${e.message}")
-                    log("ERROR", "Another instance is polling this bot token. Stopping to avoid a loop.")
-                    updateStatus(BotStatus.ERROR, "Conflict: another instance is polling this token", fatal = true)
-                    finishUnexpectedly()
-                    return
-                } catch (e: TelegramRateLimitException) {
-                    log("WARN", "Rate limited; waiting ${e.retryAfterSec}s before retrying.")
-                    updateStatus(BotStatus.RECONNECTING, "Rate limited")
-                    delay(e.retryAfterSec * 1_000L) // Telegram-mandated wait: a network change must not cut it short
-                } catch (e: TelegramApiException) {
-                    if (e.code in 400..499) {
-                        log("ERROR", "Bot API error ${e.code}: ${e.message}")
-                        updateStatus(BotStatus.ERROR, e.message, fatal = true)
-                        finishUnexpectedly()
-                        return
-                    }
-                    backoff = reconnectWait(e, backoff) // 5xx: Telegram-side hiccup, retry
-                } catch (e: Exception) {
-                    // Network trouble never ends the bot: keep retrying (2s..30s) and wake on connectivity.
-                    backoff = reconnectWait(e, backoff)
-                }
-            }
+            var state = PollState(offset = null, backoffMs = Backoff.INITIAL_MS)
+            while (true) state = pollCycle(mod, api, state) ?: return
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -199,6 +136,92 @@ class NativeBotRunner(override val botId: String) : BotRunner {
             updateStatus(BotStatus.ERROR, e.message)
             finishUnexpectedly()
         }
+    }
+
+    private suspend fun authenticate(api: TelegramBotApiClient): Boolean {
+        try {
+            val me = api.getMe()
+            val handle = me.username?.let { "@$it" } ?: me.id.toString()
+            log("INFO", "Authenticated with Telegram as $handle.")
+            updateStatus(BotStatus.RUNNING)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: TelegramApiException) {
+            if (e.code in 400..499) {
+                log("ERROR", "Bot API error ${e.code}: ${e.message}")
+                updateStatus(BotStatus.ERROR, e.message, fatal = true)
+                finishUnexpectedly()
+                return false
+            }
+            log("WARN", "Telegram unavailable (${e.message}); polling loop will keep retrying.")
+            updateStatus(BotStatus.RECONNECTING, e.message)
+        } catch (e: Exception) {
+            log("WARN", "Cannot reach Telegram yet (${e.message ?: e.javaClass.simpleName}); will keep retrying.")
+            updateStatus(BotStatus.RECONNECTING, e.message)
+        }
+        return true
+    }
+
+    private data class PollState(val offset: Long?, val backoffMs: Long)
+
+    private suspend fun pollCycle(mod: NativeBotModule, api: TelegramBotApiClient, state: PollState): PollState? {
+        try {
+            val updates = api.getUpdates(state.offset, timeoutSec = 25, allowedUpdates = mod.allowedUpdates)
+            lastPollMs = System.currentTimeMillis()
+            if (_status.value.status != BotStatus.RUNNING) updateStatus(BotStatus.RUNNING)
+            return PollState(processUpdates(mod, api, updates, state.offset), Backoff.INITIAL_MS)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: TelegramConflictException) {
+            handlePollingConflict(e)
+            return null
+        } catch (e: TelegramRateLimitException) {
+            waitForRateLimit(e)
+            return state
+        } catch (e: TelegramApiException) {
+            if (e.code in 400..499) {
+                log("ERROR", "Bot API error ${e.code}: ${e.message}")
+                updateStatus(BotStatus.ERROR, e.message, fatal = true)
+                finishUnexpectedly()
+                return null
+            }
+            return state.copy(backoffMs = reconnectWait(e, state.backoffMs))
+        } catch (e: Exception) {
+            return state.copy(backoffMs = reconnectWait(e, state.backoffMs))
+        }
+    }
+
+    private suspend fun processUpdates(
+        mod: NativeBotModule,
+        api: TelegramBotApiClient,
+        updates: List<kotlinx.serialization.json.JsonObject>,
+        initialOffset: Long?
+    ): Long? {
+        var offset = initialOffset
+        for (update in updates) {
+            update.number("update_id")?.let { offset = it + 1 }
+            try {
+                mod.onUpdate(api, update, ::log)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("ERROR", "Update handler failed: ${e.message}")
+            }
+        }
+        return offset
+    }
+
+    private fun handlePollingConflict(error: TelegramConflictException) {
+        log("ERROR", "409 Conflict: ${error.message}")
+        log("ERROR", "Another instance is polling this bot token. Stopping to avoid a loop.")
+        updateStatus(BotStatus.ERROR, "Conflict: another instance is polling this token", fatal = true)
+        finishUnexpectedly()
+    }
+
+    private suspend fun waitForRateLimit(error: TelegramRateLimitException) {
+        log("WARN", "Rate limited; waiting ${error.retryAfterSec}s before retrying.")
+        updateStatus(BotStatus.RECONNECTING, "Rate limited")
+        delay(error.retryAfterSec * 1_000L)
     }
 
     private suspend fun reconnectWait(e: Exception, backoff: Long): Long {

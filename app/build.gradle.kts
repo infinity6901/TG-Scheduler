@@ -29,6 +29,10 @@ val hasReleaseSigning = releaseStoreFilePath != null &&
     !System.getenv("RELEASE_KEY_ALIAS").isNullOrBlank() &&
     !System.getenv("RELEASE_KEY_PASSWORD").isNullOrBlank()
 
+dependencyLocking {
+    lockAllConfigurations()
+}
+
 android {
     namespace = "com.infinity.dailygroupmessenger"
     compileSdk = 35
@@ -66,7 +70,7 @@ android {
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
-                storeFile = File(releaseStoreFilePath!!)
+                storeFile = File(checkNotNull(releaseStoreFilePath))
                 storePassword = System.getenv("RELEASE_STORE_PASSWORD")
                 keyAlias = System.getenv("RELEASE_KEY_ALIAS")
                 keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
@@ -132,22 +136,22 @@ android {
 
 dependencies {
     implementation(project(":bot-runtime-api"))
-    implementation(platform("androidx.compose:compose-bom:2024.11.00"))
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.ui)
+    implementation(libs.compose.ui.graphics)
+    implementation(libs.compose.ui.tooling.preview)
+    implementation(libs.compose.material3)
+    implementation(libs.compose.material.icons.extended)
+    implementation(libs.activity.compose)
+    implementation(libs.core.ktx)
+    implementation(libs.lifecycle.runtime.ktx)
+    implementation(libs.lifecycle.viewmodel.compose)
 
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    implementation(libs.coroutines.android)
+    implementation(libs.serialization.json)
 
     // Prebuilt TDLib Android AAR (org.drinkless.tdlib.*) via JitPack
-    implementation("com.github.tdlibx:td:1.8.56")
+    implementation(libs.tdlib)
 
-    testImplementation("junit:junit:4.13.2")
+    testImplementation(libs.junit)
 }

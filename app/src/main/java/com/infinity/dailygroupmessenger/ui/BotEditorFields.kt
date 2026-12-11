@@ -16,6 +16,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -80,43 +84,52 @@ internal fun PythonScriptEditorFields(
     OutlinedButton(onClick = onPickEnv) { Text("Import .env file") }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QueuePosterFields(config: QueuePosterConfig, onChange: (QueuePosterConfig) -> Unit) {
-    OutlinedTextField(
-        value = config.adminUserIds.joinToString(", "),
-        onValueChange = { raw -> onChange(config.copy(adminUserIds = splitIds(raw).mapNotNull(String::toLongOrNull))) },
-        label = { Text("Admin user IDs (numeric)") }, modifier = Modifier.fillMaxWidth()
+    ListTextField(
+        values = config.adminUserIds.map(Long::toString),
+        onValues = { onChange(config.copy(adminUserIds = it.mapNotNull(String::toLongOrNull))) },
+        label = "Admin user IDs (numeric)",
+        splitOnSpaces = true
     )
     OutlinedTextField(
         value = config.targetChatId, onValueChange = { onChange(config.copy(targetChatId = it.trim())) },
-        label = { Text("Target chat ID") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+        label = { Text("Target chat ID or @channel") }, singleLine = true, modifier = Modifier.fillMaxWidth()
     )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        IntField(config.postsPerBatch, "Posts / batch", Modifier.weight(1f)) { onChange(config.copy(postsPerBatch = it)) }
+        IntField(config.postsPerBatch, "Posts per batch", Modifier.weight(1f)) { onChange(config.copy(postsPerBatch = it)) }
         IntField(config.intervalHours, "Every (hours)", Modifier.weight(1f)) { onChange(config.copy(intervalHours = it)) }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        IntField(config.quietHoursStart, "Quiet start (0-23)", Modifier.weight(1f)) { onChange(config.copy(quietHoursStart = it.coerceIn(0, 23))) }
-        IntField(config.quietHoursEnd, "Quiet end (0-23)", Modifier.weight(1f)) { onChange(config.copy(quietHoursEnd = it.coerceIn(0, 23))) }
+        IntField(config.quietHoursStart, "Quiet from (0-23)", Modifier.weight(1f)) { onChange(config.copy(quietHoursStart = it.coerceIn(0, 23))) }
+        IntField(config.quietHoursEnd, "Quiet to (0-23)", Modifier.weight(1f)) { onChange(config.copy(quietHoursEnd = it.coerceIn(0, 23))) }
     }
+    IntField(config.intervalMinutes, "Every (minutes)") { onChange(config.copy(intervalMinutes = it.coerceIn(0, 1440))) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        IntField(config.intervalMinutes, "Every (min, 0 = hours)", Modifier.weight(1f)) { onChange(config.copy(intervalMinutes = it.coerceIn(0, 1440))) }
-        IntField(config.randomMinMinutes, "Random min (min)", Modifier.weight(1f)) { onChange(config.copy(randomMinMinutes = it.coerceIn(0, 1440))) }
-        IntField(config.randomMaxMinutes, "Random max (min)", Modifier.weight(1f)) { onChange(config.copy(randomMaxMinutes = it.coerceIn(0, 1440))) }
+        IntField(config.randomMinMinutes, "Random min (m)", Modifier.weight(1f)) { onChange(config.copy(randomMinMinutes = it.coerceIn(0, 1440))) }
+        IntField(config.randomMaxMinutes, "Random max (m)", Modifier.weight(1f)) { onChange(config.copy(randomMaxMinutes = it.coerceIn(0, 1440))) }
     }
+    Text(
+        "Minutes override the hours above when \"Every (minutes)\" is not 0.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
     OutlinedTextField(
         value = config.quietHours, onValueChange = { onChange(config.copy(quietHours = it.trim())) },
-        label = { Text("Quiet hours HH:MM-HH:MM (blank = hours above, none = off)") },
+        label = { Text("Quiet hours (HH:MM-HH:MM)") },
+        supportingText = { Text("Blank = use the hours above, \"none\" = off") },
         singleLine = true, modifier = Modifier.fillMaxWidth()
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Text("Caption", fontWeight = FontWeight.SemiBold)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf("tags", "full", "none").forEach { mode ->
-            FilterChip(selected = config.captionMode == mode, onClick = { onChange(config.copy(captionMode = mode)) }, label = { Text("Caption: $mode") })
+            FilterChip(selected = config.captionMode == mode, onClick = { onChange(config.copy(captionMode = mode)) }, label = { Text(mode.replaceFirstChar { it.uppercase() }) })
         }
     }
     OutlinedTextField(
         value = config.extraHashtags, onValueChange = { onChange(config.copy(extraHashtags = it)) },
-        label = { Text("Extra hashtags added to every post") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+        label = { Text("Extra hashtags for every post") }, singleLine = true, modifier = Modifier.fillMaxWidth()
     )
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Shuffle queue order", modifier = Modifier.weight(1f))
@@ -126,9 +139,11 @@ private fun QueuePosterFields(config: QueuePosterConfig, onChange: (QueuePosterC
 
 @Composable
 private fun KeywordResponderFields(config: KeywordResponderConfig, onChange: (KeywordResponderConfig) -> Unit) {
-    OutlinedTextField(
-        value = config.allowedChatIds.joinToString(", "), onValueChange = { onChange(config.copy(allowedChatIds = splitIds(it))) },
-        label = { Text("Allowed chat IDs (blank = all)") }, modifier = Modifier.fillMaxWidth()
+    ListTextField(
+        values = config.allowedChatIds,
+        onValues = { onChange(config.copy(allowedChatIds = it)) },
+        label = "Allowed chat IDs (blank = all)",
+        splitOnSpaces = true
     )
     config.rules.forEachIndexed { index, rule ->
         KeywordRuleEditor(
@@ -166,13 +181,11 @@ internal fun ForwarderEditorFields(
             )
         }
     }
-    OutlinedTextField(
-        value = config.sources.joinToString("\n"),
-        onValueChange = { raw -> onConfigChange(config.copy(sources = raw.lines().map(String::trim).filter(String::isNotEmpty))) },
-        label = { Text("Source channels (one per line: @name or id)") },
-        minLines = 2,
-        maxLines = 5,
-        modifier = Modifier.fillMaxWidth()
+    ListTextField(
+        values = config.sources,
+        onValues = { onConfigChange(config.copy(sources = it)) },
+        label = "Source channels (@name or id)",
+        splitOnSpaces = true
     )
     OutlinedTextField(
         value = config.target,
@@ -190,18 +203,16 @@ internal fun ForwarderEditorFields(
         Toggle(config.dropAuthor, "No forward header") { onConfigChange(config.copy(dropAuthor = it)) }
         Toggle(config.dryRun, "Dry run") { onConfigChange(config.copy(dryRun = it)) }
     }
-    OutlinedTextField(
-        value = config.skipWords.joinToString(", "),
-        onValueChange = { raw -> onConfigChange(config.copy(skipWords = raw.split(',').map(String::trim).filter(String::isNotEmpty))) },
-        label = { Text("Skip posts containing (comma separated)") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth()
+    ListTextField(
+        values = config.skipWords,
+        onValues = { onConfigChange(config.copy(skipWords = it)) },
+        label = "Skip posts containing"
     )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         IntField(config.forwardDelaySec, "Delay (s)", Modifier.weight(1f)) {
             onConfigChange(config.copy(forwardDelaySec = it.coerceIn(0, 600)))
         }
-        IntField(config.backfillOnStart, "Backfill last N on start", Modifier.weight(1f)) {
+        IntField(config.backfillOnStart, "Backfill last N", Modifier.weight(1f)) {
             onConfigChange(config.copy(backfillOnStart = it.coerceIn(0, 500)))
         }
     }
@@ -223,7 +234,32 @@ private fun IntField(value: Int, label: String, modifier: Modifier = Modifier, o
     )
 }
 
-private fun splitIds(raw: String): List<String> = raw.split(',', '\n').map(String::trim).filter(String::isNotEmpty)
+/**
+ * Multi-value text field. It keeps what the user typed (so Enter and commas stay in the box) and
+ * reports the parsed list on every change. Entries may be separated by new lines or commas.
+ */
+@Composable
+private fun ListTextField(
+    values: List<String>,
+    onValues: (List<String>) -> Unit,
+    label: String,
+    hint: String = "One per line, or separated by commas",
+    splitOnSpaces: Boolean = false
+) {
+    var text by rememberSaveable { mutableStateOf(values.joinToString("\n")) }
+    OutlinedTextField(
+        value = text,
+        onValueChange = {
+            text = it
+            onValues(parseList(it, splitOnSpaces))
+        },
+        label = { Text(label) },
+        supportingText = { Text(hint) },
+        minLines = 2,
+        maxLines = 6,
+        modifier = Modifier.fillMaxWidth()
+    )
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -280,15 +316,16 @@ internal fun NativeBotEditorFields(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun JoinApproverFields(config: JoinApproverConfig, onChange: (JoinApproverConfig) -> Unit) {
-    OutlinedTextField(
-        value = config.targetChatIds.joinToString(", "),
-        onValueChange = { onChange(config.copy(targetChatIds = splitIds(it))) },
-        label = { Text("Chat IDs or @usernames (blank = all)") },
-        modifier = Modifier.fillMaxWidth()
+    ListTextField(
+        values = config.targetChatIds,
+        onValues = { onChange(config.copy(targetChatIds = it)) },
+        label = "Chat IDs or @usernames (blank = all)",
+        splitOnSpaces = true
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilterChip(
             selected = config.mode == JoinApproverConfig.MODE_APPROVE_ALL,
             onClick = { onChange(config.copy(mode = JoinApproverConfig.MODE_APPROVE_ALL)) },
@@ -312,30 +349,29 @@ private fun JoinApproverFields(config: JoinApproverConfig, onChange: (JoinApprov
 
 @Composable
 private fun CleanCopyFields(config: CleanCopyConfig, onChange: (CleanCopyConfig) -> Unit) {
-    OutlinedTextField(
-        value = config.sourceChatIds.joinToString(", "),
-        onValueChange = { onChange(config.copy(sourceChatIds = splitIds(it))) },
-        label = { Text("Source chat IDs/@usernames (blank = all)") },
-        modifier = Modifier.fillMaxWidth()
+    ListTextField(
+        values = config.sourceChatIds,
+        onValues = { onChange(config.copy(sourceChatIds = it)) },
+        label = "Source chat IDs/@usernames (blank = all)",
+        splitOnSpaces = true
     )
     OutlinedTextField(
         value = config.destChatId,
         onValueChange = { onChange(config.copy(destChatId = it.trim())) },
-        label = { Text("Destination chat ID") },
+        label = { Text("Destination chat ID or @channel") },
         singleLine = true,
         modifier = Modifier.fillMaxWidth()
     )
-    OutlinedTextField(
-        value = config.requiredHashtags.joinToString(", "),
-        onValueChange = { onChange(config.copy(requiredHashtags = splitIds(it))) },
-        label = { Text("Required hashtags (all must match)") },
-        modifier = Modifier.fillMaxWidth()
+    ListTextField(
+        values = config.requiredHashtags,
+        onValues = { onChange(config.copy(requiredHashtags = it)) },
+        label = "Required hashtags (all must match)",
+        splitOnSpaces = true
     )
-    OutlinedTextField(
-        value = config.blockedWords.joinToString(", "),
-        onValueChange = { onChange(config.copy(blockedWords = splitIds(it))) },
-        label = { Text("Blocked words") },
-        modifier = Modifier.fillMaxWidth()
+    ListTextField(
+        values = config.blockedWords,
+        onValues = { onChange(config.copy(blockedWords = it)) },
+        label = "Blocked words or phrases"
     )
     OutlinedTextField(
         value = config.footerText,

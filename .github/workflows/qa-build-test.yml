@@ -151,16 +151,6 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@5b79aebe8c17afc8a1621622635743afd0966b54 # v4
 
-      - name: Generate dependency verification metadata
-        run: ./gradlew --write-verification-metadata sha256 :app:assembleDebug :bot-runtime-api:assembleDebug :bot-runtime:assembleDebug
-
-      - name: Upload generated dependency verification metadata
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: scheduler-verification-metadata
-          path: gradle/verification-metadata.xml
-          if-no-files-found: error
-
       - name: Make scripts executable
         run: chmod +x gradlew .github/scripts/*.sh
 

@@ -102,7 +102,7 @@ class ConfigStore(context: Context) {
             )
             val keptIds = accounts.map { it.id }.toSet()
             val removed = current.accounts.map { it.id }.filterNot { it in keptIds }
-            writeAtomic(configFile, json.encodeToString(merged))
+            SecretFiles.store.write(configFile, json.encodeToString(merged))
             ImportOutcome(merged, removed)
         }
     }

@@ -30,7 +30,7 @@ The workflow (Gradle wrapper is validated and used) runs Gate 1 (compile, manife
 
 ## Multiple Bots (fully configurable, separate env per bot)
 
-Non-secret defaults can be supplied through the `DAILY_BOT_*` Gradle build environment. Enter the Bot API token in the Schedule tab after installing the app; the token is stored in the device config and is not compiled into the APK:
+Non-secret defaults can be supplied through the `DAILY_BOT_*` Gradle build environment. Enter the Bot API token in the Schedule tab after installing the app; the token is stored in the device config, encrypted at rest with an Android Keystore key, and is not compiled into the APK. (Exports redact tokens and API hashes. If the Keystore key is lost, for example after a factory reset restore, the encrypted config cannot be read and you re-enter your settings.):
 
 | Env var | Meaning | Default (env unset) |
 |---|---|---|

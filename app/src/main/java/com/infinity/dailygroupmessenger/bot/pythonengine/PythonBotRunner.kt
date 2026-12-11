@@ -95,11 +95,17 @@ class PythonBotRunner(override val botId: String) : BotRunner {
         active.set(true)
         updateStatus(BotStatus.STARTING)
         log("INFO", "Starting Python bot '${config.name}' in the isolated runtime companion.")
-        // Lease a process slot. Each bot is pinned to a deterministic slot (botId hash mod pool
-        // size) so a bot restarts on the same CPython interpreter; a slot runs exactly one bot at a
-        // time, so a concurrent or unreleased slot reports a clear error rather than sharing state.
-        val slotComponent = RuntimeCompanion.SLOT_SERVICE_CLASSES[Math.abs(botId.hashCode()) %
-            RuntimeCompanion.SLOT_SERVICE_CLASSES.size]
+        // Lease a free process slot. A slot runs exactly one bot at a time, and each bot prefers
+        // the slot its id hashes to so a restart usually lands on the same interpreter.
+        val slotIndex = RuntimeCompanion.slots.lease(botId)
+        if (slotIndex == null) {
+            active.set(false)
+            val message = "All ${RuntimeCompanion.SLOT_SERVICE_CLASSES.size} Python runtime slots are in use; " +
+                "stop another Python bot first."
+            updateStatus(BotStatus.ERROR, message)
+            throw IllegalStateException(message)
+        }
+        val slotComponent = RuntimeCompanion.SLOT_SERVICE_CLASSES[slotIndex]
         val remote: IBotRuntimeService
         try {
             remote = bindToSlot(ctx, slotComponent)
@@ -109,6 +115,7 @@ class PythonBotRunner(override val botId: String) : BotRunner {
             hostBridge = scopedBridge
         } catch (e: Throwable) {
             active.set(false)
+            unbindRuntime()
             updateStatus(BotStatus.ERROR, e.message ?: e.javaClass.simpleName)
             throw e
         }
@@ -247,6 +254,7 @@ class PythonBotRunner(override val botId: String) : BotRunner {
     private fun onRuntimeDisconnected() {
         val message = "Isolated Python runtime process disconnected"
         log("ERROR", message)
+        RuntimeCompanion.slots.release(botId)
         updateStatus(BotStatus.ERROR, message)
         finishUnexpectedly()
         finished.complete(message)
@@ -270,6 +278,7 @@ class PythonBotRunner(override val botId: String) : BotRunner {
     @Volatile private var runtimeConnection: ServiceConnection? = null
 
     private fun unbindRuntime() {
+        RuntimeCompanion.slots.release(botId)
         val context = appContext ?: return
         val connection = runtimeConnection ?: return
         runtimeConnection = null

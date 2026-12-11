@@ -10,6 +10,9 @@ import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.infinity.dailygroupmessenger.bot.data.BotStore
+import com.infinity.dailygroupmessenger.bot.data.window
+import com.infinity.dailygroupmessenger.bot.data.windowAllows
+import com.infinity.dailygroupmessenger.bot.service.BotWindowScheduler
 import com.infinity.dailygroupmessenger.bot.service.BotHostService
 import com.infinity.dailygroupmessenger.scheduler.AlarmScheduler
 
@@ -27,6 +30,7 @@ class BootReceiver : BroadcastReceiver() {
         Thread {
             try {
                 AlarmScheduler(appContext).scheduleAll(forceRepick = false)
+                BotWindowScheduler.reschedule(appContext)
             } finally {
                 try {
                     if (isBoot) maybeStartBotHost(appContext)
@@ -38,7 +42,10 @@ class BootReceiver : BroadcastReceiver() {
     }
 
     private fun maybeStartBotHost(context: Context) {
-        val bots = BotStore(context).loadBots().filter { it.enabled && it.autoStartOnBoot }
+        // A bot with a run window starts at boot only inside its window; others follow auto-start.
+        val bots = BotStore(context).loadBots().filter {
+            it.enabled && (if (it.window != null) it.windowAllows() else it.autoStartOnBoot)
+        }
         if (bots.isEmpty()) return
         try {
             ContextCompat.startForegroundService(context, Intent(context, BotHostService::class.java))

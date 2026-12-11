@@ -59,6 +59,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".bot.service.BotWindowReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".receiver.DailyAlarmReceiver"
             android:exported="false" />
 

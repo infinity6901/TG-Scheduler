@@ -38,6 +38,8 @@ data class BotConfig(
     val enabled: Boolean = true,
     val autoStartOnBoot: Boolean = false,
     val autoRestartOnCrash: Boolean = true,
+    /** Optional daily run window `HH:MM-HH:MM`; blank means the bot is not time-limited. */
+    val runWindow: String = "",
     // Option A (Python)
     val pythonScriptFileName: String? = null,
     val pythonEntryFunction: String? = null,

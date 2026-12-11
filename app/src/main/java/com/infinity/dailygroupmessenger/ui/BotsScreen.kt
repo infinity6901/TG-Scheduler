@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import com.infinity.dailygroupmessenger.bot.data.HeartbeatMode
 import com.infinity.dailygroupmessenger.bot.data.WakeLockMode
 import com.infinity.dailygroupmessenger.bot.forwarder.ForwarderConfig
+import com.infinity.dailygroupmessenger.bot.data.RunWindow
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
 import com.infinity.dailygroupmessenger.data.ConfigStore
 import com.infinity.dailygroupmessenger.bot.model.BotEngineType
@@ -539,6 +540,7 @@ private fun BotEditorDialog(
     var token by remember { mutableStateOf(bot.botToken) }
     var autoStart by remember { mutableStateOf(bot.autoStartOnBoot) }
     var autoRestart by remember { mutableStateOf(bot.autoRestartOnCrash) }
+    var runWindow by remember { mutableStateOf(bot.runWindow) }
 
     var module by remember { mutableStateOf(bot.nativeModule ?: NativeModuleType.JOIN_APPROVER) }
     var joinCfg by remember {
@@ -609,14 +611,16 @@ private fun BotEditorDialog(
                 envVars = vm.parseEnvText(envText),
                 pythonScriptFileName = scriptName.ifBlank { null },
                 autoStartOnBoot = autoStart,
-                autoRestartOnCrash = autoRestart
+                autoRestartOnCrash = autoRestart,
+                runWindow = runWindow
             )
             BotEngineType.ACCOUNT_FORWARDER -> bot.copy(
                 name = name.trim().ifBlank { "Channel Forwarder" },
                 botToken = "",
                 moduleConfigJson = NativeModules.encode(ForwarderConfig.serializer(), fwdCfg),
                 autoStartOnBoot = autoStart,
-                autoRestartOnCrash = autoRestart
+                autoRestartOnCrash = autoRestart,
+                runWindow = runWindow
             )
             BotEngineType.KOTLIN_NATIVE -> bot.copy(
                 name = name.trim().ifBlank { moduleLabel(module) },
@@ -633,7 +637,8 @@ private fun BotEditorDialog(
                         NativeModules.encode(KeywordResponderConfig.serializer(), keywordCfg)
                 },
                 autoStartOnBoot = autoStart,
-                autoRestartOnCrash = autoRestart
+                autoRestartOnCrash = autoRestart,
+                runWindow = runWindow
             )
         }
         onSave(updated)
@@ -721,12 +726,32 @@ private fun BotEditorDialog(
                             Switch(checked = autoRestart, onCheckedChange = { autoRestart = it })
                         }
                     }
+                    item {
+                        OutlinedTextField(
+                            value = runWindow,
+                            onValueChange = { runWindow = it.trim() },
+                            label = { Text("Run only between (HH:MM-HH:MM)") },
+                            placeholder = { Text("08:00-23:00") },
+                            isError = !RunWindow.isValidOrBlank(runWindow),
+                            supportingText = {
+                                Text(
+                                    if (RunWindow.isValidOrBlank(runWindow)) {
+                                        "Blank = always on. Starts and stops the bot daily; e.g. 22:00-06:00 runs overnight."
+                                    } else {
+                                        "Use 24-hour HH:MM-HH:MM, start and end different"
+                                    }
+                                )
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     item { Spacer(Modifier.height(4.dp)) }
                 }
             }
         },
         confirmButton = {
-            Button(onClick = save) { Text(if (isNew) "Add" else "Save") }
+            Button(onClick = save, enabled = RunWindow.isValidOrBlank(runWindow)) { Text(if (isNew) "Add" else "Save") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }

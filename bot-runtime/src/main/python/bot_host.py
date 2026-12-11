@@ -522,6 +522,19 @@ def stop_bot(bot_id):
 def run_bot(bot_id, script_path, env_json, work_dir_arg, data_dir_arg, extra_dir, sink,
             script_source=None, host_bridge=None):
     """Runs a user script. Called from Kotlin on a background thread; blocks until it returns."""
+    env = _bot_environment(bot_id, env_json, work_dir_arg, data_dir_arg, extra_dir)
+    _install_thread_hook()
+    current = threading.current_thread()
+    entry, stop_event = _register_bot_run(bot_id, sink, current)
+    previous = _enter_bot_context(current, bot_id, env, sink, stop_event, entry, host_bridge,
+                                  extra_dir, work_dir_arg)
+    try:
+        _execute_bot_source(script_path, script_source, stop_event)
+    finally:
+        _leave_bot_context(bot_id, current, entry, stop_event, previous)
+
+
+def _bot_environment(bot_id, env_json, work_dir, data_dir, extra_dir):
     try:
         env = json.loads(env_json) if env_json else {}
     except Exception:
@@ -529,11 +542,13 @@ def run_bot(bot_id, script_path, env_json, work_dir_arg, data_dir_arg, extra_dir
     if not isinstance(env, dict):
         env = {}
     env["BOT_ID"] = bot_id
-    env["BOT_WORK_DIR"] = work_dir_arg or env.get("BOT_WORK_DIR", "")
-    env["BOT_DATA_DIR"] = data_dir_arg or env.get("BOT_DATA_DIR", "")
+    env["BOT_WORK_DIR"] = work_dir or env.get("BOT_WORK_DIR", "")
+    env["BOT_DATA_DIR"] = data_dir or env.get("BOT_DATA_DIR", "")
     env["BOT_EXTRA_DIR"] = extra_dir or env.get("BOT_EXTRA_DIR", "")
+    return env
 
-    _install_thread_hook()
+
+def _register_bot_run(bot_id, sink, current):
     me = threading.get_ident()
     stop_event = threading.Event()
     entry = {
@@ -544,40 +559,41 @@ def run_bot(bot_id, script_path, env_json, work_dir_arg, data_dir_arg, extra_dir
         "alive": True,
     }
     with _start_lock:
-        # Never let two instances of the same bot run at once (e.g. double Telegram polling):
-        # make sure the previous instance and all of its child threads are really gone first.
         if _live_idents(bot_id, me):
-            _warn(bot_id, sink, "Previous instance still running; stopping it before restart.")
-            old_event = builtins._BOT_STOP_EVENTS.get(bot_id)
-            if old_event is not None:
-                old_event.set()
-            with _lock:
-                for old in _bots.get(bot_id, ()):
-                    old["event"].set()
-                    old_obj = old.get("obj")
-                    if old_obj is not None and hasattr(old_obj, "stop"):
-                        _untagged_thread(
-                            target=_safe_stop, args=(old_obj, old.get("sink")), daemon=True
-                        ).start()
-            if not _shutdown_bot(bot_id, _stop_delay(), sink, me):
-                raise RuntimeError(
-                    "Refusing to start bot %s: a previous instance is still running." % bot_id
-                )
+            _stop_previous_run(bot_id, sink, me)
         builtins._BOT_STOP_EVENTS[bot_id] = stop_event
         with _lock:
             _bots.setdefault(bot_id, []).append(entry)
+    return entry, stop_event
 
-    current = threading.current_thread()
-    previous_thread_tag = getattr(current, "_bot_id", None)
+
+def _stop_previous_run(bot_id, sink, thread_id):
+    _warn(bot_id, sink, "Previous instance still running; stopping it before restart.")
+    old_event = builtins._BOT_STOP_EVENTS.get(bot_id)
+    if old_event is not None:
+        old_event.set()
+    with _lock:
+        previous_entries = list(_bots.get(bot_id, ()))
+    for old in previous_entries:
+        old["event"].set()
+        old_obj = old.get("obj")
+        if old_obj is not None and hasattr(old_obj, "stop"):
+            _untagged_thread(target=_safe_stop, args=(old_obj, old.get("sink")), daemon=True).start()
+    if not _shutdown_bot(bot_id, _stop_delay(), sink, thread_id):
+        raise RuntimeError("Refusing to start bot %s: a previous instance is still running." % bot_id)
+
+
+def _enter_bot_context(current, bot_id, env, sink, stop_event, entry, host_bridge, extra_dir, work_dir):
+    previous = {
+        "thread_tag": getattr(current, "_bot_id", None),
+        "env_overlay": getattr(_tls, "env_overlay", None),
+        "sink": getattr(_tls, "sink", None),
+        "stop_event": getattr(_tls, "stop_event", None),
+        "bot_id": getattr(_tls, "bot_id", None),
+        "entry": getattr(_tls, "entry", None),
+        "host_bridge": getattr(_tls, "host_bridge", None),
+    }
     current._bot_id = bot_id
-
-    previous_overlay = getattr(_tls, "env_overlay", None)
-    previous_sink = getattr(_tls, "sink", None)
-    previous_event = getattr(_tls, "stop_event", None)
-    previous_bot_id = getattr(_tls, "bot_id", None)
-    previous_entry = getattr(_tls, "entry", None)
-    previous_bridge = getattr(_tls, "host_bridge", None)
-
     _tls.env_overlay = dict(env)
     _tls.sink = sink
     _tls.stop_event = stop_event
@@ -586,14 +602,15 @@ def run_bot(bot_id, script_path, env_json, work_dir_arg, data_dir_arg, extra_dir
     _tls.host_bridge = host_bridge
     current._bot_env = dict(env)
     current._bot_host_bridge = host_bridge
-
     _install_proxy()
     _install_io()
-
-    for extra_path in (extra_dir, work_dir_arg):
+    for extra_path in (extra_dir, work_dir):
         if extra_path and extra_path not in sys.path:
             sys.path.insert(0, extra_path)
+    return previous
 
+
+def _execute_bot_source(script_path, script_source, stop_event):
     try:
         _log("INFO", "Python engine started (thread %s)." % threading.current_thread().name)
         if script_source is None:
@@ -618,41 +635,38 @@ def run_bot(bot_id, script_path, env_json, work_dir_arg, data_dir_arg, extra_dir
     except BaseException:
         _log("ERROR", traceback.format_exc())
         raise
-    finally:
-        entry["alive"] = False
-        # The run thread is pooled by Kotlin: never leave it tagged for the next bot.
-        try:
-            current._bot_id = previous_thread_tag
-        except Exception:
-            pass
-        # Paths are intentionally kept in sys.path: removing them here would break another bot
-        # that is still running concurrently (sys.path is process-global). Entries are small and
-        # de-duplicated on the next start.
-        try:
-            sys.stdout.flush()
-            sys.stderr.flush()
-        except Exception:
-            pass
-        _tls.env_overlay = previous_overlay
-        _tls.sink = previous_sink
-        _tls.stop_event = previous_event
-        _tls.bot_id = previous_bot_id
-        _tls.entry = previous_entry
-        _tls.host_bridge = previous_bridge
-        try:
-            current._bot_env = {}
-            current._bot_host_bridge = None
-        except Exception:
-            pass
-        with _lock:
-            runs = _bots.get(bot_id)
-            if runs is not None:
-                try:
-                    runs.remove(entry)
-                except ValueError:
-                    pass
-                if not runs:
-                    _bots.pop(bot_id, None)
-        # Only drop the shared stop event if it is still ours (a newer run may have replaced it).
-        if builtins._BOT_STOP_EVENTS.get(bot_id) is stop_event and not _live_idents(bot_id, me):
-            builtins._BOT_STOP_EVENTS.pop(bot_id, None)
+
+
+def _leave_bot_context(bot_id, current, entry, stop_event, previous):
+    entry["alive"] = False
+    # The run thread is pooled by Kotlin: never leave it tagged for the next bot.
+    try:
+        current._bot_id = previous["thread_tag"]
+        current._bot_env = {}
+        current._bot_host_bridge = None
+    except Exception:
+        pass
+    # Keep shared sys.path entries: another concurrent bot may still need helper modules.
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    _tls.env_overlay = previous["env_overlay"]
+    _tls.sink = previous["sink"]
+    _tls.stop_event = previous["stop_event"]
+    _tls.bot_id = previous["bot_id"]
+    _tls.entry = previous["entry"]
+    _tls.host_bridge = previous["host_bridge"]
+    with _lock:
+        runs = _bots.get(bot_id)
+        if runs is not None:
+            try:
+                runs.remove(entry)
+            except ValueError:
+                pass
+            if not runs:
+                _bots.pop(bot_id, None)
+    # Do not remove a stop event installed by a newer run of this bot.
+    if builtins._BOT_STOP_EVENTS.get(bot_id) is stop_event and not _live_idents(bot_id):
+        builtins._BOT_STOP_EVENTS.pop(bot_id, None)

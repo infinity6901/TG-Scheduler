@@ -35,6 +35,7 @@ import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -74,7 +75,7 @@ class PythonBotRunner(override val botId: String) : BotRunner {
             ?: throw IllegalArgumentException("Context required to start the Python runtime")
         require(botId.matches(BOT_ID_PATTERN)) { "Bot id contains unsupported path characters" }
         val script = File(workDir, "script.py")
-        if (!script.isFile) throw IllegalArgumentException("No .py script imported for this bot")
+        require(script.isFile) { "No .py script imported for this bot" }
         val source = script.readText(Charsets.UTF_8)
         require(source.toByteArray(Charsets.UTF_8).size <= MAX_SCRIPT_BYTES) {
             "Python script is larger than the 512 KiB runtime limit"
@@ -176,6 +177,10 @@ class PythonBotRunner(override val botId: String) : BotRunner {
             updateStatus(BotStatus.STOPPED)
             return
         }
+        stopActiveBot(timeoutMs)
+    }
+
+    private suspend fun stopActiveBot(timeoutMs: Long) {
         connections.forEach { runCatching { it.disconnect() } }
         connections.clear()
         runCatching { service?.stopBot(botId) }
@@ -231,7 +236,7 @@ class PythonBotRunner(override val botId: String) : BotRunner {
             val intent = Intent().setComponent(ComponentName(RUNTIME_PACKAGE, RUNTIME_SERVICE))
             try {
                 bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-                if (!bound) throw IllegalStateException("Python runtime companion is not installed")
+                check(bound) { "Python runtime companion is not installed" }
             } catch (e: Throwable) {
                 if (continuation.isActive) continuation.resumeWith(Result.failure(e))
                 return@suspendCancellableCoroutine
@@ -279,7 +284,7 @@ class PythonBotRunner(override val botId: String) : BotRunner {
             require(verb in ALLOWED_METHODS) { "Unsupported HTTP method" }
             require(bodyBase64.length <= MAX_BASE64_DATA_CHARS) { "HTTP request body exceeds 512 KiB" }
             val headers = json.parseToJsonElement(headersJson).jsonObject
-            val parsedUrl = URL(url)
+            val parsedUrl = URI(url).toURL()
             require(parsedUrl.protocol.equals("https", ignoreCase = true)) {
                 "Only HTTPS URLs are supported"
             }

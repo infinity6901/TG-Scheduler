@@ -9,6 +9,7 @@ val runtimeHasReleaseSigning = runtimeStoreFile != null &&
     !System.getenv("RELEASE_STORE_PASSWORD").isNullOrBlank() &&
     !System.getenv("RELEASE_KEY_ALIAS").isNullOrBlank() &&
     !System.getenv("RELEASE_KEY_PASSWORD").isNullOrBlank()
+val botPythonVersion = providers.gradleProperty("botPythonVersion").get()
 
 android {
     namespace = "com.infinity.dailygroupmessenger.botruntime"
@@ -37,7 +38,11 @@ android {
             if (runtimeHasReleaseSigning) signingConfig = signingConfigs.getByName("release")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             signingConfig = if (runtimeHasReleaseSigning) {
                 signingConfigs.getByName("release")
             } else {
@@ -55,7 +60,7 @@ android {
 
 chaquopy {
     defaultConfig {
-        version = "3.13"
+        version = botPythonVersion
         System.getenv("CHAQUOPY_BUILD_PYTHON")?.takeIf { it.isNotBlank() }?.let { buildPython(it) }
         pyc { src = false }
     }

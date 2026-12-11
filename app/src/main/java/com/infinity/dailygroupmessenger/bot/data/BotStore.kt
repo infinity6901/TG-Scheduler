@@ -31,7 +31,7 @@ class BotStore(context: Context) {
     }.getOrDefault(emptyList())
 
     fun saveBots(bots: List<BotConfig>) {
-        require(bots.all { BOT_ID_PATTERN.matches(it.id) }) { "Bot id contains unsupported path characters" }
+        require(bots.all { BOT_ID_PATTERN.matches(it.id) }) { INVALID_BOT_ID_MESSAGE }
         configFile.parentFile?.mkdirs()
         configFile.writeText(json.encodeToString(botsSerializer, bots))
     }
@@ -50,7 +50,7 @@ class BotStore(context: Context) {
     fun findBot(botId: String): BotConfig? = loadBots().firstOrNull { it.id == botId }
 
     fun deleteBot(botId: String) {
-        require(BOT_ID_PATTERN.matches(botId)) { "Bot id contains unsupported path characters" }
+        require(BOT_ID_PATTERN.matches(botId)) { INVALID_BOT_ID_MESSAGE }
         saveBots(loadBots().filterNot { it.id == botId })
         botsRoot().resolve(botId).deleteRecursively()
         RuntimeCompanion.requestDeleteBotData(appContext, botId)
@@ -114,7 +114,7 @@ class BotStore(context: Context) {
     )
 
     private fun safeBotId(botId: String): String {
-        require(BOT_ID_PATTERN.matches(botId)) { "Bot id contains unsupported path characters" }
+        require(BOT_ID_PATTERN.matches(botId)) { INVALID_BOT_ID_MESSAGE }
         return botId
     }
 
@@ -123,5 +123,6 @@ class BotStore(context: Context) {
     companion object {
         const val CONFIG_FILE_NAME = "bots_config.json"
         private val BOT_ID_PATTERN = Regex("[A-Za-z0-9_-]{1,128}")
+        private const val INVALID_BOT_ID_MESSAGE = "Bot id contains unsupported path characters"
     }
 }

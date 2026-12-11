@@ -50,9 +50,7 @@ class PythonRuntimeService : Service() {
                 require(envJson.toByteArray(Charsets.UTF_8).size <= MAX_ENV_BYTES) {
                     "Bot environment exceeds the ${MAX_ENV_BYTES / 1024} KiB runtime limit"
                 }
-                if (runs.putIfAbsent(botId, events) != null) {
-                    throw IllegalStateException("Bot $botId already has a Python run")
-                }
+                check(runs.putIfAbsent(botId, events) == null) { "Bot $botId already has a Python run" }
             } catch (t: Throwable) {
                 runCatching { workspaceArchive.close() }
                 throw t
@@ -155,17 +153,31 @@ class PythonRuntimeService : Service() {
         val root = workspaceDir(botId)
         val data = File(root, "data")
         val extra = File(root, "extra")
-        if (Files.isSymbolicLink(data.toPath())) {
-            require(data.delete()) { "Could not replace unsafe data directory link" }
-        }
-        if (Files.isSymbolicLink(extra.toPath())) {
-            require(extra.delete()) { "Could not replace unsafe extra directory link" }
-        }
+        removeUnsafeLink(data)
+        removeUnsafeLink(extra)
         data.mkdirs()
         extra.deleteRecursively()
         extra.mkdirs()
         val migratedMarker = File(root, ".data_imported")
         val importData = !migratedMarker.exists()
+        extractWorkspaceArchive(archive, data, extra, importData)
+        if (importData) migratedMarker.writeText("1")
+        File(root, "script.py").writeText(scriptSource, Charsets.UTF_8)
+        return root
+    }
+
+    private fun removeUnsafeLink(directory: File) {
+        if (Files.isSymbolicLink(directory.toPath())) {
+            require(directory.delete()) { "Could not replace unsafe ${directory.name} directory link" }
+        }
+    }
+
+    private fun extractWorkspaceArchive(
+        archive: ParcelFileDescriptor,
+        data: File,
+        extra: File,
+        importData: Boolean
+    ) {
         var totalBytes = 0L
         var entries = 0
         ZipInputStream(ParcelFileDescriptor.AutoCloseInputStream(archive)).use { zip ->
@@ -173,47 +185,61 @@ class PythonRuntimeService : Service() {
                 val entry = zip.nextEntry ?: break
                 entries++
                 require(entries <= MAX_ARCHIVE_ENTRIES) { "Bot workspace archive has too many files" }
-                val entryName = entry.name.replace('\\', '/')
-                require(!entryName.startsWith('/') && entryName.split('/').none { it == ".." }) {
-                    "Unsafe workspace archive path"
-                }
-                val isDataEntry = entryName.startsWith("data/")
-                val isExtraEntry = entryName.startsWith("extra/")
-                require(isDataEntry || isExtraEntry) { "Workspace archive contains an unexpected path" }
-                val base = if (isDataEntry) data else extra
-                val relative = entryName.substringAfter('/')
-                if (relative.isNotEmpty() && (!isDataEntry || importData)) {
-                    val output = File(base, relative).canonicalFile
-                    require(output.toPath().startsWith(base.canonicalFile.toPath())) {
-                        "Workspace archive path escapes its directory"
-                    }
-                    if (entry.isDirectory) {
-                        output.mkdirs()
-                    } else {
-                        output.parentFile?.mkdirs()
-                        FileOutputStream(output).use { out ->
-                            val buffer = ByteArray(8 * 1024)
-                            while (true) {
-                                val count = zip.read(buffer)
-                                if (count < 0) break
-                                totalBytes += count
-                                require(totalBytes <= MAX_ARCHIVE_BYTES) { "Bot workspace archive exceeds 32 MiB" }
-                                out.write(buffer, 0, count)
-                            }
-                        }
-                    }
-                } else {
-                    while (zip.read() >= 0) {
-                        totalBytes++
-                        require(totalBytes <= MAX_ARCHIVE_BYTES) { "Bot workspace archive exceeds 32 MiB" }
-                    }
-                }
+                val output = archiveEntryTarget(entry.name, data, extra, importData)
+                totalBytes += copyArchiveEntry(zip, entry.isDirectory, output)
+                require(totalBytes <= MAX_ARCHIVE_BYTES) { "Bot workspace archive exceeds 32 MiB" }
                 zip.closeEntry()
             }
         }
-        if (importData) migratedMarker.writeText("1")
-        File(root, "script.py").writeText(scriptSource, Charsets.UTF_8)
-        return root
+    }
+
+    private fun archiveEntryTarget(entryName: String, data: File, extra: File, importData: Boolean): File? {
+        val normalized = entryName.replace('\\', '/')
+        require(!normalized.startsWith('/') && normalized.split('/').none { it == ".." }) {
+            "Unsafe workspace archive path"
+        }
+        val isData = normalized.startsWith("data/")
+        val isExtra = normalized.startsWith("extra/")
+        require(isData || isExtra) { "Workspace archive contains an unexpected path" }
+        if (isData && !importData) return null
+        val base = if (isData) data else extra
+        val relative = normalized.substringAfter('/')
+        if (relative.isEmpty()) return null
+        val output = File(base, relative).canonicalFile
+        require(output.toPath().startsWith(base.canonicalFile.toPath())) {
+            "Workspace archive path escapes its directory"
+        }
+        return output
+    }
+
+    private fun copyArchiveEntry(zip: ZipInputStream, directory: Boolean, output: File?): Long {
+        if (output == null) return drainArchiveEntry(zip)
+        if (directory) {
+            output.mkdirs()
+            return 0L
+        }
+        output.parentFile?.mkdirs()
+        var totalBytes = 0L
+        FileOutputStream(output).use { out ->
+            val buffer = ByteArray(8 * 1024)
+            while (true) {
+                val count = zip.read(buffer)
+                if (count < 0) break
+                totalBytes += count
+                require(totalBytes <= MAX_ARCHIVE_BYTES) { "Bot workspace archive exceeds 32 MiB" }
+                out.write(buffer, 0, count)
+            }
+        }
+        return totalBytes
+    }
+
+    private fun drainArchiveEntry(zip: ZipInputStream): Long {
+        var totalBytes = 0L
+        while (zip.read() >= 0) {
+            totalBytes++
+            require(totalBytes <= MAX_ARCHIVE_BYTES) { "Bot workspace archive exceeds 32 MiB" }
+        }
+        return totalBytes
     }
 
     private fun workspaceDir(botId: String): File {

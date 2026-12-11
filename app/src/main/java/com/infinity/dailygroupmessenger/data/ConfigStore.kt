@@ -36,7 +36,11 @@ class ConfigStore(context: Context) {
     private fun loadConfigLocked(): AppConfig {
         if (!configFile.exists()) return AppConfig.fromBotEnv()
         return try {
-            json.decodeFromString<AppConfig>(configFile.readText())
+            val stored = SecretFiles.store.read(configFile) ?: return AppConfig.fromBotEnv()
+            val config = json.decodeFromString<AppConfig>(stored.text)
+            // Legacy plaintext config: re-save it encrypted straight away.
+            if (stored.wasPlaintext) SecretFiles.store.write(configFile, stored.text)
+            config
         } catch (e: Exception) {
             // Keep the unreadable file so a later save does not silently destroy the user's data.
             runCatching {
@@ -47,13 +51,13 @@ class ConfigStore(context: Context) {
     }
 
     fun saveConfig(config: AppConfig) {
-        synchronized(LOCK) { writeAtomic(configFile, json.encodeToString(config)) }
+        synchronized(LOCK) { SecretFiles.store.write(configFile, json.encodeToString(config)) }
     }
 
     /** Atomic read-modify-write; use this instead of load + copy + save to avoid lost updates. */
     fun updateConfig(transform: (AppConfig) -> AppConfig): AppConfig = synchronized(LOCK) {
         val updated = transform(loadConfigLocked())
-        writeAtomic(configFile, json.encodeToString(updated))
+        SecretFiles.store.write(configFile, json.encodeToString(updated))
         updated
     }
 
@@ -98,7 +102,7 @@ class ConfigStore(context: Context) {
             )
             val keptIds = accounts.map { it.id }.toSet()
             val removed = current.accounts.map { it.id }.filterNot { it in keptIds }
-            writeAtomic(configFile, json.encodeToString(merged))
+            SecretFiles.store.write(configFile, json.encodeToString(merged))
             ImportOutcome(merged, removed)
         }
     }

@@ -70,7 +70,7 @@ class BotsViewModel(application: Application) : AndroidViewModel(application) {
     fun addBot(bot: BotConfig) {
         store.addBot(bot)
         if (bot.engine == BotEngineType.PYTHON_SCRIPT) {
-            store.writeEnvFile(bot.id, bot.envVars)
+            store.removeLegacyEnvFile(bot.id)
         }
         refresh()
         if (bot.enabled) startBot(bot)
@@ -81,7 +81,7 @@ class BotsViewModel(application: Application) : AndroidViewModel(application) {
         if (wasRunning) BotManager.stop(bot.id)
         store.updateBot(bot)
         if (bot.engine == BotEngineType.PYTHON_SCRIPT) {
-            store.writeEnvFile(bot.id, bot.envVars)
+            store.removeLegacyEnvFile(bot.id)
         }
         refresh()
         if (bot.enabled && (wasRunning || bot.autoStartOnBoot)) startBot(bot)

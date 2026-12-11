@@ -1,5 +1,6 @@
 package com.infinity.dailygroupmessenger.bot.nativeengine.modules
 
+import com.infinity.dailygroupmessenger.bot.data.TargetList
 import com.infinity.dailygroupmessenger.bot.model.CleanCopyConfig
 import com.infinity.dailygroupmessenger.bot.nativeengine.CleanCopyFilter
 import com.infinity.dailygroupmessenger.bot.nativeengine.NativeBotModule
@@ -25,7 +26,8 @@ class CleanCopyModule(private val config: CleanCopyConfig) : NativeBotModule {
         val message = update.obj("message") ?: update.obj("channel_post") ?: return
         val chatId = message.obj("chat")?.number("id")?.toString() ?: return
         if (config.sourceChatIds.isNotEmpty() && config.sourceChatIds.none { it == chatId }) return
-        if (config.destChatId.isBlank()) {
+        val destinations = TargetList.merge(config.destChatId, config.extraDestChatIds)
+        if (destinations.isEmpty()) {
             log("WARN", "Clean-copy destination chat is not configured; ignored message from $chatId.")
             return
         }
@@ -42,13 +44,14 @@ class CleanCopyModule(private val config: CleanCopyConfig) : NativeBotModule {
             null
         }
 
-        val result = runCatching {
-            client.copyMessage(config.destChatId, chatId, messageId, caption)
-        }
-        result.onSuccess {
-            log("INFO", "Copied message $messageId from $chatId to ${config.destChatId}.")
-        }.onFailure {
-            log("ERROR", "Copy of message $messageId from $chatId failed: ${it.message}")
+        // One bad destination must not stop the others.
+        for (destination in destinations) {
+            runCatching { client.copyMessage(destination, chatId, messageId, caption) }
+                .onSuccess { log("INFO", "Copied message $messageId from $chatId to $destination.") }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    log("ERROR", "Copy of message $messageId from $chatId to $destination failed: ${it.message}")
+                }
         }
     }
 }

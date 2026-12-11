@@ -92,6 +92,8 @@ data class JoinApproverConfig(
 data class CleanCopyConfig(
     val sourceChatIds: List<String> = emptyList(),
     val destChatId: String = "",
+    /** More destinations; every matching message is copied to the primary and to each of these. */
+    val extraDestChatIds: List<String> = emptyList(),
     val stripCaption: Boolean = false,
     val footerText: String = "",
     val requiredHashtags: List<String> = emptyList(),
@@ -102,6 +104,8 @@ data class CleanCopyConfig(
 data class QueuePosterConfig(
     val adminUserIds: List<Long> = emptyList(),
     val targetChatId: String = "",
+    /** More chats that receive every post, in addition to [targetChatId]. */
+    val extraTargetChatIds: List<String> = emptyList(),
     val postsPerBatch: Int = 1,
     val intervalHours: Int = 24,
     val quietHoursStart: Int = 23,

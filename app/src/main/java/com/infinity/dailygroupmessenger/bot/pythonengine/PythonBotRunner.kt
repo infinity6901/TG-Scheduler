@@ -41,6 +41,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 /** Runs untrusted bot source in the separately installed, permission-minimal runtime APK. */
@@ -94,11 +95,16 @@ class PythonBotRunner(override val botId: String) : BotRunner {
         active.set(true)
         updateStatus(BotStatus.STARTING)
         log("INFO", "Starting Python bot '${config.name}' in the isolated runtime companion.")
+        // Lease a process slot. Each bot is pinned to a deterministic slot (botId hash mod pool
+        // size) so a bot restarts on the same CPython interpreter; a slot runs exactly one bot at a
+        // time, so a concurrent or unreleased slot reports a clear error rather than sharing state.
+        val slotComponent = RuntimeCompanion.SLOT_SERVICE_CLASSES[Math.abs(botId.hashCode()) %
+            RuntimeCompanion.SLOT_SERVICE_CLASSES.size]
         val remote: IBotRuntimeService
         try {
-            remote = bindRuntime(ctx)
+            remote = bindToSlot(ctx, slotComponent)
             service = remote
-            val scopedBridge = createHostBridge()
+            val scopedBridge = createHostBridge(config)
             hostBridgeStub = scopedBridge
             hostBridge = scopedBridge
         } catch (e: Throwable) {
@@ -137,7 +143,7 @@ class PythonBotRunner(override val botId: String) : BotRunner {
             val pipe = ParcelFileDescriptor.createPipe()
             val readSide = pipe[0]
             val writeSide = pipe[1]
-            val transferError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val transferError = AtomicReference<Throwable?>(null)
             val transfer = scope.launch {
                 try {
                     writeWorkspaceArchive(workDir, writeSide)
@@ -204,14 +210,14 @@ class PythonBotRunner(override val botId: String) : BotRunner {
 
     override fun onNetworkAvailable() = Unit
 
-    private suspend fun bindRuntime(context: Context): IBotRuntimeService =
+    private suspend fun bindToSlot(context: Context, slotComponent: String): IBotRuntimeService =
         suspendCancellableCoroutine { continuation ->
             check(context.packageManager.checkSignatures(context.packageName, RUNTIME_PACKAGE) == PackageManager.SIGNATURE_MATCH) {
                 "Install the matching TG Scheduler Python Runtime companion APK"
             }
             val connection = newServiceConnection(continuation)
             runtimeConnection = connection
-            val intent = Intent().setComponent(ComponentName(RUNTIME_PACKAGE, RUNTIME_SERVICE))
+            val intent = Intent().setComponent(ComponentName(RUNTIME_PACKAGE, slotComponent))
             try {
                 bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
                 check(bound) { "Python runtime companion is not installed" }
@@ -272,9 +278,9 @@ class PythonBotRunner(override val botId: String) : BotRunner {
         service = null
     }
 
-    private fun createHostBridge(): HostBridge = HostBridge()
+    private fun createHostBridge(config: BotConfig): HostBridge = HostBridge(config.id, config.botToken)
 
-    private inner class HostBridge : IBotHostBridge.Stub() {
+    private inner class HostBridge(private val bridgeBotId: String, private val bridgeBotToken: String?) : IBotHostBridge.Stub() {
         private val revoked = AtomicBoolean(false)
 
         override fun httpRequest(
@@ -295,21 +301,48 @@ class PythonBotRunner(override val botId: String) : BotRunner {
             require(parsedUrl.protocol.equals("https", ignoreCase = true)) {
                 "Only HTTPS URLs are supported"
             }
-            val connection = parsedUrl.openConnection() as? HttpURLConnection
+            require(parsedUrl.host in ALLOWED_HTTP_HOSTS) {
+                "Host ${parsedUrl.host} is not in the HTTP destination allowlist"
+            }
+            val headerMap = headers.entries.associate { (key, value) -> key to value.jsonPrimitive.content }.toMap()
+            val bodyBytes = if (verb in BODY_METHODS && bodyBase64.isNotEmpty()) {
+                val body = Base64.decode(bodyBase64, Base64.DEFAULT)
+                require(body.size <= MAX_DATA_BYTES) { "HTTP request body exceeds 512 KiB" }
+                body
+            } else ByteArray(0)
+            return executeHttp(parsedUrl, verb, headerMap, bodyBytes, timeoutMs.coerceIn(1_000, MAX_HTTP_TIMEOUT_MS))
+        }
+
+        override fun telegramCall(method: String, paramsJson: String): String {
+            requireActive()
+            require(method.matches(TELEGRAM_METHOD)) { "Invalid Telegram method" }
+            val token = bridgeBotToken ?: throw IllegalStateException("No bot token configured for this bot")
+            require(paramsJson.length <= MAX_HEADERS_CHARS) { "Telegram params are too large" }
+            val url = URI("https://api.telegram.org/bot$token/$method").toURL()
+            val bodyBytes = paramsJson.toByteArray(Charsets.UTF_8)
+            return executeHttp(url, "POST", mapOf("Content-Type" to "application/json"), bodyBytes, MAX_HTTP_TIMEOUT_MS)
+        }
+
+        private fun executeHttp(
+            url: URL,
+            verb: String,
+            headers: Map<String, String>,
+            bodyBytes: ByteArray,
+            timeoutMs: Int
+        ): String {
+            val connection = url.openConnection() as? HttpURLConnection
                 ?: throw IllegalArgumentException("Only HTTPS URLs are supported")
             connections += connection
             return try {
                 connection.requestMethod = verb
-                connection.connectTimeout = timeoutMs.coerceIn(1_000, MAX_HTTP_TIMEOUT_MS)
-                connection.readTimeout = timeoutMs.coerceIn(1_000, MAX_HTTP_TIMEOUT_MS)
+                connection.connectTimeout = timeoutMs
+                connection.readTimeout = timeoutMs
                 connection.instanceFollowRedirects = false
                 connection.useCaches = false
-                headers.forEach { (key, value) -> connection.setRequestProperty(key, value.jsonPrimitive.content) }
-                if (verb in BODY_METHODS && bodyBase64.isNotEmpty()) {
+                headers.forEach { (key, value) -> connection.setRequestProperty(key, value) }
+                if (bodyBytes.isNotEmpty()) {
                     connection.doOutput = true
-                    val body = Base64.decode(bodyBase64, Base64.DEFAULT)
-                    require(body.size <= MAX_DATA_BYTES) { "HTTP request body exceeds 512 KiB" }
-                    connection.outputStream.use { it.write(body) }
+                    connection.outputStream.use { it.write(bodyBytes) }
                 }
                 val status = connection.responseCode
                 val response = runCatching { connection.inputStream }.getOrElse { connection.errorStream }
@@ -346,7 +379,9 @@ class PythonBotRunner(override val botId: String) : BotRunner {
         this["BOT_WORK_DIR"] = "bot://work/"
         this["BOT_DATA_DIR"] = "bot://data/"
         this["BOT_EXTRA_DIR"] = "bot://extra/"
-        if (config.botToken.isNotBlank() && this["BOT_TOKEN"].isNullOrBlank()) this["BOT_TOKEN"] = config.botToken
+        // NOTE: BOT_TOKEN is deliberately NOT injected into the runtime environment. Bots call
+        // bot_runtime.telegram() instead; the host resolves the token inside this process via
+        // HostBridge.telegramCall so the token never travels into the companion APK.
     }
 
     private fun readCapped(stream: java.io.InputStream): ByteArray {
@@ -435,5 +470,9 @@ class PythonBotRunner(override val botId: String) : BotRunner {
         val BOT_ID_PATTERN = Regex("[A-Za-z0-9_-]{1,128}")
         val ALLOWED_METHODS = setOf("GET", "POST", "PUT", "DELETE", "HEAD")
         val BODY_METHODS = setOf("POST", "PUT", "DELETE")
+        /** HTTPS hosts the runtime may contact directly via ``bot_runtime.http_request``. */
+        val ALLOWED_HTTP_HOSTS = setOf("api.telegram.org")
+        /** Telegram Bot API method names are alphanumeric/underscore. */
+        val TELEGRAM_METHOD = Regex("^[A-Za-z0-9_]+$")
     }
 }

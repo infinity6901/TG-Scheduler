@@ -8,11 +8,18 @@ its configured bot token), `data/` and `extra/` workspace, plus a narrow Binder 
 and HTTP requests.
 
 The companion package does not have `INTERNET`. Python scripts must use
-`bot_runtime.http_request(method, url, headers=None, body=None, timeout=15.0)` for HTTPS. Requests
-are sent by the scheduler app, limited to 512 KiB per request/response, use a timeout of at most 60
-seconds, and do not follow redirects automatically. Raw sockets and direct `urllib`/`requests`
-networking in the companion will fail. The HTTP callback is shared by scripts running in the runtime
-process; run only scripts you trust together.
+`bot_runtime.http_request(method, url, headers=None, body=None, timeout=15.0)` for HTTPS, or
+`bot_runtime.telegram(method, **params)` to call the Telegram Bot API. Requests are sent by the
+scheduler app, limited to 512 KiB per request/response, use a timeout of at most 60 seconds, and do
+not follow redirects automatically. `http_request` is destination-allowlisted (default:
+`api.telegram.org`); `telegram` is the recommended path for Bot API calls because the host resolves
+the bot token, so **the token never travels into the companion process**. Raw sockets and direct
+`urllib`/`requests` networking in the companion will fail.
+
+The HTTP bridge is per-bot and revocable: stopping or deleting a bot revokes its capability. Raw
+file access (`open()`) is not confined to `data/`/`extra/` — only the `bot_runtime` helpers enforce
+the per-bot path guard — and scripts share the companion UID, so they can still read one another's
+workspaces. Run only scripts you trust together.
 
 `BOT_DATA_DIR` and `BOT_EXTRA_DIR` are paths in the companion package's private workspace. Existing
 file and SQLite code can keep using those paths. On the first successful start, the companion imports
@@ -20,10 +27,14 @@ the bot's legacy data files and helper modules. After that, the companion copy i
 old host-side data copy is removed after startup. Deleting a bot removes its companion workspace.
 Uninstalling the companion app also removes those workspaces.
 
-Scripts share one CPython 3.13 process and the companion app's UID. This protects the scheduler app's
-files and Android permissions; it does not isolate bots from one another. A script running alongside
-other bots can inspect their in-memory Python state and companion workspaces, including configured
-tokens. Do not run mutually untrusted scripts together.
+Scripts run one per CPython process in a fixed process pool (`:bot0` .. `:bot3`) inside the
+companion, so each bot has its own interpreter, `sys.modules`, threads and memory space. They still
+share the companion app's UID, so this is fault isolation, not a security boundary: a script can
+read other bots' companion workspaces and configured tokens. The bot token is no longer injected
+into the runtime environment — use `bot_runtime.telegram()` instead — so a compromised bot cannot
+read another bot's token from `os.environ`. Do not run mutually untrusted scripts together.
+[PER_BOT_ISOLATION.md](PER_BOT_ISOLATION.md) analyses the options for closing that gap and the
+recommended phased plan.
 
 ## Build and install
 

@@ -44,10 +44,12 @@ internal fun PythonScriptEditorFields(
 ) {
     Text(
         "Python runs in a separate companion app with no Android permissions, so it cannot read scheduler app files. " +
-            "Bots running together share the companion process and workspace; only run scripts you trust together. " +
-            "Use BOT_DATA_DIR for files or SQLite and bot_runtime.http_request() for HTTPS. The companion cannot " +
-            "use the network directly. print()/logging appear in the log console; call bot_runtime.should_stop() " +
-            "in long loops for a clean stop.",
+            "Each bot runs in its own CPython process (fault isolation only — bots still share the companion UID " +
+            "and workspace); only run scripts you trust together. " +
+            "Use BOT_DATA_DIR for files or SQLite and bot_runtime.http_request() for HTTPS, or bot_runtime.telegram() " +
+            "for Bot API calls: the host resolves the token, so BOT_TOKEN is not injected into the runtime. " +
+            "The companion cannot use the network directly. print()/logging appear in the log console; " +
+            "call bot_runtime.should_stop() in long loops for a clean stop.",
         style = MaterialTheme.typography.bodySmall
     )
     Row(verticalAlignment = Alignment.CenterVertically) {

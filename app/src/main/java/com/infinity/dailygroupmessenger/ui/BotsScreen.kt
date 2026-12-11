@@ -795,6 +795,7 @@ private fun IntField(
 private fun splitIds(raw: String): List<String> =
     raw.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BotLogDialog(vm: BotsViewModel, bot: BotConfig, onDismiss: () -> Unit) {
     val ctx = LocalContext.current

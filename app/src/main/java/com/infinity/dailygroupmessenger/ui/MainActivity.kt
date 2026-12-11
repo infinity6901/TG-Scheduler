@@ -28,6 +28,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -928,7 +932,14 @@ private fun LogsTab(
             ) { Text("Clear", maxLines = 1, softWrap = false) }
         }
 
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (filtered.isEmpty()) {
+            Text(
+                if (logs.isEmpty()) "No log entries yet." else "No $filter entries.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(filtered) { entry ->
                 val ts = Instant.ofEpochMilli(entry.timestampMs).atZone(ZoneId.systemDefault()).format(fmt)
                 val color = when (entry.level) {
@@ -970,20 +981,42 @@ private fun LoginDialog(
                         }
                     }
                     AuthStep.NeedPhone -> {
-                        Text("Enter phone number with country code (e.g. +91...):")
-                        OutlinedTextField(value = input, onValueChange = { input = it }, singleLine = true)
-                    }
-                    AuthStep.NeedCode -> {
-                        Text("Enter the verification code sent by Telegram:")
-                        OutlinedTextField(value = input, onValueChange = { input = it }, singleLine = true)
-                    }
-                    is AuthStep.NeedPassword -> {
-                        Text("Enter 2FA password${if (s.hint.isNotBlank()) " (hint: ${s.hint})" else ""}:")
+                        Text("Enter your phone number with country code.")
                         OutlinedTextField(
                             value = input,
                             onValueChange = { input = it },
+                            label = { Text("Phone number") },
+                            placeholder = { Text("+91 98765 43210") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { if (input.isNotBlank()) onSubmitPhone(input.trim()) })
+                        )
+                    }
+                    AuthStep.NeedCode -> {
+                        Text("Enter the verification code Telegram sent you.")
+                        OutlinedTextField(
+                            value = input,
+                            onValueChange = { input = it.filter(Char::isDigit).take(8) },
+                            label = { Text("Verification code") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { if (input.isNotBlank()) onSubmitCode(input) })
+                        )
+                    }
+                    is AuthStep.NeedPassword -> {
+                        Text("Enter your two-step verification password.")
+                        OutlinedTextField(
+                            value = input,
+                            onValueChange = { input = it },
+                            label = { Text("Password") },
+                            supportingText = if (s.hint.isNotBlank()) ({ Text("Hint: ${s.hint}") }) else null,
                             visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { if (input.isNotEmpty()) onSubmitPassword(input) })
                         )
                     }
                     is AuthStep.Ready -> Text("Logged in as ${s.displayName}")
@@ -996,9 +1029,9 @@ private fun LoginDialog(
         },
         confirmButton = {
             when (state.step) {
-                AuthStep.NeedPhone -> Button(onClick = { onSubmitPhone(input) }) { Text("Send Code") }
-                AuthStep.NeedCode -> Button(onClick = { onSubmitCode(input) }) { Text("Verify") }
-                is AuthStep.NeedPassword -> Button(onClick = { onSubmitPassword(input) }) { Text("Submit") }
+                AuthStep.NeedPhone -> Button(onClick = { onSubmitPhone(input.trim()) }, enabled = input.isNotBlank()) { Text("Send code") }
+                AuthStep.NeedCode -> Button(onClick = { onSubmitCode(input) }, enabled = input.isNotBlank()) { Text("Verify") }
+                is AuthStep.NeedPassword -> Button(onClick = { onSubmitPassword(input) }, enabled = input.isNotEmpty()) { Text("Submit") }
                 else -> {}
             }
         },

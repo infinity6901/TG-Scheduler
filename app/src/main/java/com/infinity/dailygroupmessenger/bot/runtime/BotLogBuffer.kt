@@ -31,6 +31,7 @@ class BotLogBuffer {
 
     fun clear(botId: String) {
         buffers[botId]?.value = emptyList()
+        file?.delete(botId)
     }
 
     fun remove(botId: String) {

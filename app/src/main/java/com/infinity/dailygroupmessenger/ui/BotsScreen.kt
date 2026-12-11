@@ -8,7 +8,12 @@ import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -26,6 +31,14 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
@@ -38,6 +51,7 @@ import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -115,6 +129,7 @@ fun BotsScreen(
     var editorIsNew by remember { mutableStateOf(false) }
     var deletingBot by remember { mutableStateOf<BotConfig?>(null) }
     var logBot by remember { mutableStateOf<BotConfig?>(null) }
+    var settingsExpanded by remember { mutableStateOf(!batteryOk) }
 
     // Recompute uptime every second while this screen is visible.
     var uptimeTick by remember { mutableStateOf(0L) }
@@ -150,7 +165,7 @@ fun BotsScreen(
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val active = runningCount > 0
                     Text(
-                        if (active) "Bot host running · $runningCount bot(s)" else "Bot host idle",
+                        if (active) "$runningCount bot${if (runningCount == 1) "" else "s"} running" else "Bot host idle",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -158,78 +173,62 @@ fun BotsScreen(
                         Button(onClick = { vm.startAll() }, enabled = bots.any { it.enabled }) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(6.dp))
-                            Text("Start All")
+                            Text("Start all")
                         }
-                        OutlinedButton(onClick = { vm.stopAll() }, enabled = active) { Text("Stop All") }
+                        OutlinedButton(onClick = { vm.stopAll() }, enabled = active) { Text("Stop all") }
                     }
                     if (!batteryOk) {
-                        AssistChip(
-                            onClick = onFixBattery,
-                            label = { Text("Battery optimization restricted — tap to fix") },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.Warning,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            colors = AssistChipDefaults.assistChipColors(
-                                labelColor = MaterialTheme.colorScheme.error
-                            )
-                        )
+                        HostWarning("Battery optimization may stop your bots.", "Fix", onFixBattery)
                     }
                     if (!notificationsOk) {
-                        AssistChip(
-                            onClick = onFixNotifications,
-                            label = { Text("Notifications disabled — tap to enable") },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.Warning,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                        HostWarning("Notifications are off, so you won't see bot alerts.", "Enable", onFixNotifications)
+                    }
+                    HorizontalDivider()
+                    TextButton(onClick = { settingsExpanded = !settingsExpanded }) {
+                        Text("Keep-alive settings")
+                        Spacer(Modifier.size(4.dp))
+                        Icon(
+                            if (settingsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (settingsExpanded) "Collapse" else "Expand",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    if (settingsExpanded) {
+                        Text("Heartbeat", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HeartbeatMode.values().forEach { mode ->
+                                FilterChip(
+                                    selected = hostSettings.heartbeat == mode,
+                                    onClick = { vm.setHeartbeat(mode) },
+                                    label = { Text(mode.label) }
                                 )
-                            },
-                            colors = AssistChipDefaults.assistChipColors(
-                                labelColor = MaterialTheme.colorScheme.error
-                            )
-                        )
-                    }
-                    Text("Keep-Alive Heartbeat", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        HeartbeatMode.values().forEach { mode ->
-                            FilterChip(
-                                selected = hostSettings.heartbeat == mode,
-                                onClick = { vm.setHeartbeat(mode) },
-                                label = { Text(mode.label) }
+                            }
+                        }
+                        Text("CPU wake lock", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            WakeLockMode.values().forEach { mode ->
+                                FilterChip(
+                                    selected = hostSettings.wakeLock == mode,
+                                    onClick = { vm.setWakeLock(mode) },
+                                    label = { Text(mode.label) }
+                                )
+                            }
+                        }
+                        if (hostSettings.wakeLock == WakeLockMode.ALWAYS) {
+                            Text(
+                                "Always-on keeps the CPU awake and increases battery drain while unplugged.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
                             )
                         }
-                    }
-                    Text("CPU Wake-Lock", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        WakeLockMode.values().forEach { mode ->
-                            FilterChip(
-                                selected = hostSettings.wakeLock == mode,
-                                onClick = { vm.setWakeLock(mode) },
-                                label = { Text(mode.label) }
-                            )
-                        }
-                    }
-                    if (hostSettings.wakeLock == WakeLockMode.ALWAYS) {
-                        Text(
-                            "Always-on keeps the CPU awake and increases battery drain while unplugged.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                    BatteryOptimizationRow()
-                    if (bots.isEmpty()) {
-                        Text(
-                            "No bots yet. Tap + to import a Python script or create a built-in Kotlin bot.",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
+                        BatteryOptimizationRow()
                     }
                 }
             }
+        }
+
+        if (bots.isEmpty()) {
+            item { EmptyBots(onAdd = { showEngineChoice = true }) }
         }
 
         items(bots, key = { it.id }) { bot ->
@@ -267,6 +266,11 @@ fun BotsScreen(
                         "Create Native Kotlin Bot" to "Built-in module: join approver, clean copy, queue poster, keyword responder.",
                         "Create Channel Forwarder" to "Forwards new channel posts as your logged-in account, e.g. into your queue poster bot."
                     ).forEach { (title, subtitle) ->
+                        val icon = when {
+                            title.startsWith("Import") -> Icons.Default.Code
+                            title.contains("Forwarder") -> Icons.Default.Sync
+                            else -> Icons.Default.SmartToy
+                        }
                         Card(
                             onClick = {
                                 val engine = when {
@@ -279,9 +283,13 @@ fun BotsScreen(
                                 editorIsNew = true
                             }
                         ) {
-                            Column(Modifier.padding(12.dp)) {
-                                Text(title, fontWeight = FontWeight.SemiBold)
-                                Text(subtitle, style = MaterialTheme.typography.bodySmall)
+                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.size(12.dp))
+                                Column {
+                                    Text(title, fontWeight = FontWeight.SemiBold)
+                                    Text(subtitle, style = MaterialTheme.typography.bodySmall)
+                                }
                             }
                         }
                     }
@@ -387,7 +395,7 @@ private fun BotCard(
                     )
                 }
                 if (!bot.enabled) {
-                    Text("disabled", style = MaterialTheme.typography.bodySmall)
+                    Text("Disabled", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
                 }
             }
 
@@ -395,7 +403,11 @@ private fun BotCard(
                 Text(
                     lastError,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(8.dp))
+                        .padding(8.dp)
                 )
             } else {
                 Text(
@@ -409,16 +421,19 @@ private fun BotCard(
 
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onLogs) {
-                    Icon(Icons.Default.History, contentDescription = "Logs")
+                    Icon(Icons.Default.History, contentDescription = "Logs for ${bot.name.ifBlank { "bot" }}")
                 }
                 IconButton(onClick = onEdit) {
-                    Icon(Icons.Default.Edit, contentDescription = "Edit")
-                }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete")
+                    Icon(Icons.Default.Edit, contentDescription = "Edit ${bot.name.ifBlank { "bot" }}")
                 }
                 Spacer(Modifier.weight(1f))
-                Text(bot.id.take(8), style = MaterialTheme.typography.labelSmall)
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = "Delete ${bot.name.ifBlank { "bot" }}",
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                }
             }
         }
     }
@@ -433,11 +448,67 @@ private fun StatusPill(status: String) {
         BotStatus.ERROR -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.outline
     }
-    AssistChip(
-        onClick = {},
-        label = { Text(status.lowercase().replaceFirstChar { it.uppercase() }) },
-        colors = AssistChipDefaults.assistChipColors(labelColor = color)
-    )
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(10.dp).background(color, CircleShape))
+        Text(
+            status.lowercase().replaceFirstChar { it.uppercase() },
+            style = MaterialTheme.typography.labelLarge,
+            color = color
+        )
+    }
+}
+
+@Composable
+private fun HostWarning(message: String, actionLabel: String, onAction: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(8.dp))
+            .padding(start = 10.dp, end = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            Icons.Default.Warning,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.size(8.dp))
+        Text(
+            message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.weight(1f)
+        )
+        TextButton(onClick = onAction) { Text(actionLabel) }
+    }
+}
+
+@Composable
+private fun EmptyBots(onAdd: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 32.dp, horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            Icons.Default.SmartToy,
+            contentDescription = null,
+            modifier = Modifier.size(48.dp),
+            tint = MaterialTheme.colorScheme.outline
+        )
+        Text("No bots yet", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Import a Python script, create a built-in bot, or forward channel posts from your account.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Button(onClick = onAdd) {
+            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.size(6.dp))
+            Text("Add a bot")
+        }
+    }
 }
 
 private fun formatUptime(ms: Long): String {
@@ -729,30 +800,79 @@ private fun BotLogDialog(vm: BotsViewModel, bot: BotConfig, onDismiss: () -> Uni
     val ctx = LocalContext.current
     val logs by vm.logsFor(bot.id).collectAsState()
     val listState = rememberLazyListState()
-    var autoScroll by remember { mutableStateOf(true) }
+    var follow by remember { mutableStateOf(true) }
+    var filter by remember { mutableStateOf(LogLevelFilter.ALL) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val shown = remember(logs, filter) { logs.filter { filter.matches(it.level) } }
+    val formatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+    val botName = bot.name.ifBlank { "Bot" }
 
-    LaunchedEffect(logs.size, autoScroll) {
-        if (autoScroll && logs.isNotEmpty()) {
-            listState.scrollToItem(logs.size - 1)
-        }
+    LaunchedEffect(shown.size, follow) {
+        if (follow && shown.isNotEmpty()) listState.scrollToItem(shown.size - 1)
     }
+
+    fun shownText() = shown.joinToString("\n") { "${formatter.format(Date(it.timestampMs))} ${it.level} ${it.text}" }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("${bot.name.ifBlank { "Bot" }} · Logs") },
-        text = {
-            Column(Modifier.heightIn(max = 420.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Auto-scroll", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                    Switch(checked = autoScroll, onCheckedChange = { autoScroll = it })
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "$botName · Logs",
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                IconButton(onClick = {
+                    val saved = vm.logFileText(bot.id)
+                    val body = saved.ifBlank { shownText() }
+                    if (body.isBlank()) {
+                        Toast.makeText(ctx, "No log to share yet", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+                            .setType("text/plain")
+                            .putExtra(android.content.Intent.EXTRA_SUBJECT, "$botName log")
+                            .putExtra(android.content.Intent.EXTRA_TEXT, body.takeLast(200_000))
+                        ctx.startActivity(
+                            android.content.Intent.createChooser(send, "Share log")
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }) { Icon(Icons.Default.Share, contentDescription = "Share log") }
+                IconButton(onClick = {
+                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("bot logs", shownText()))
+                    Toast.makeText(ctx, "Copied ${shown.size} lines", Toast.LENGTH_SHORT).show()
+                }) { Icon(Icons.Default.ContentCopy, contentDescription = "Copy shown lines") }
+                IconButton(onClick = { confirmClear = true }, enabled = logs.isNotEmpty()) {
+                    Icon(Icons.Default.DeleteSweep, contentDescription = "Clear log")
                 }
-                Spacer(Modifier.height(6.dp))
-                if (logs.isEmpty()) {
-                    Text("No log lines yet.", style = MaterialTheme.typography.bodySmall)
-                } else {
-                    val formatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
-                    LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
-                        items(logs) { line ->
+            }
+        },
+        text = {
+            Column(Modifier.heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LogLevelFilter.values().forEach { option ->
+                        FilterChip(
+                            selected = filter == option,
+                            onClick = { filter = option },
+                            label = { Text(option.label) }
+                        )
+                    }
+                    FilterChip(
+                        selected = follow,
+                        onClick = { follow = !follow },
+                        label = { Text("Follow") }
+                    )
+                }
+                when {
+                    logs.isEmpty() -> Text("No log lines yet.", style = MaterialTheme.typography.bodySmall)
+                    shown.isEmpty() -> Text(
+                        "No ${filter.label.lowercase()} in this log.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    else -> LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
+                        items(shown) { line ->
                             Text(
                                 "${formatter.format(Date(line.timestampMs))} ${line.level} ${line.text}",
                                 style = MaterialTheme.typography.bodySmall,
@@ -770,35 +890,21 @@ private fun BotLogDialog(vm: BotsViewModel, bot: BotConfig, onDismiss: () -> Uni
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { vm.clearLogs(bot.id) }) { Text("Clear") }
-                OutlinedButton(onClick = {
-                    val saved = vm.logFileText(bot.id)
-                    val body = saved.ifBlank { logs.joinToString("\n") { "${it.level} ${it.text}" } }
-                    if (body.isBlank()) {
-                        Toast.makeText(ctx, "No log to share yet", Toast.LENGTH_SHORT).show()
-                    } else {
-                        val send = android.content.Intent(android.content.Intent.ACTION_SEND)
-                            .setType("text/plain")
-                            .putExtra(android.content.Intent.EXTRA_SUBJECT, "${bot.name.ifBlank { "Bot" }} log")
-                            .putExtra(android.content.Intent.EXTRA_TEXT, body.takeLast(200_000))
-                        ctx.startActivity(android.content.Intent.createChooser(send, "Share log").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
-                }) { Text("Share") }
-                OutlinedButton(onClick = {
-                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    val text = logs.joinToString("\n") { "${it.level} ${it.text}" }
-                    cm.setPrimaryClip(ClipData.newPlainText("bot logs", text))
-                    Toast.makeText(ctx, "Logs copied", Toast.LENGTH_SHORT).show()
-                }) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(4.dp))
-                    Text("Copy All")
-                }
-            }
-        },
-        dismissButton = {
             TextButton(onClick = onDismiss) { Text("Close") }
         }
     )
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear log?") },
+            text = { Text("This removes the lines shown here and the saved log file for $botName.") },
+            confirmButton = {
+                TextButton(onClick = { vm.clearLogs(bot.id); confirmClear = false }) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text("Cancel") }
+            }
+        )
+    }
 }

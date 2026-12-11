@@ -20,6 +20,7 @@ class TdSmokeReceiver : BroadcastReceiver() {
         val pending = goAsync()
         Thread {
             try {
+                Log.i(TAG, "TDLIB_SMOKE_START")
                 val failure = runSmoke()
                 if (failure == null) {
                     Log.i(TAG, "TDLIB_SMOKE_OK")
@@ -36,12 +37,17 @@ class TdSmokeReceiver : BroadcastReceiver() {
 
     /** @return null on success, otherwise the failure reason. */
     private fun runSmoke(): String? {
+        Log.i(TAG, "TDLIB_SMOKE_BEFORE_EXECUTE")
         val sync = Client.execute(TdApi.SetLogVerbosityLevel(1))
+        Log.i(TAG, "TDLIB_SMOKE_EXECUTE_RETURNED: ${sync.javaClass.simpleName}")
         if (sync !is TdApi.Ok) return "SetLogVerbosityLevel returned $sync"
 
         val gotFirstState = CountDownLatch(1)
         val client = Client.create(
             { obj ->
+                if (obj is TdApi.UpdateAuthorizationState) {
+                    Log.i(TAG, "TDLIB_SMOKE_AUTH_STATE: ${obj.authorizationState.javaClass.simpleName}")
+                }
                 if (obj is TdApi.UpdateAuthorizationState &&
                     obj.authorizationState is TdApi.AuthorizationStateWaitTdlibParameters
                 ) {
@@ -51,7 +57,9 @@ class TdSmokeReceiver : BroadcastReceiver() {
             { e -> Log.w(TAG, "TDLib update exception", e) },
             { e -> Log.w(TAG, "TDLib exception", e) }
         )
+        Log.i(TAG, "TDLIB_SMOKE_CLIENT_CREATED")
         val ok = gotFirstState.await(20, TimeUnit.SECONDS)
+        Log.i(TAG, "TDLIB_SMOKE_AUTH_WAIT_FINISHED: $ok")
         client.send(TdApi.Close()) { }
         return if (ok) null else "No authorization state update from TDLib within 20s"
     }

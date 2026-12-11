@@ -95,6 +95,11 @@ done
 if [[ "$SMOKE_RESULT" == "OK" ]]; then
   record emulator-tdlib PASS 0 "TDLib native library loaded and a client initialised"
 else
+  echo "TDLib smoke broadcast output:"
+  cat "$OUT_DIR/ci-logs/tdlib-smoke-broadcast.log" || true
+  echo "Relevant emulator logcat lines:"
+  grep -E "TdSmoke|TDLib|tdlib|AndroidRuntime|Permission Denial|Permission denied" \
+    "$OUT_DIR/ci-logs/tdlib-smoke.log" | tail -n 120 || true
   record emulator-tdlib FAIL 1 "TDLib smoke check failed (${SMOKE_RESULT:-timeout}); see tdlib-smoke.log"
 fi
 

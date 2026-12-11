@@ -12,12 +12,14 @@ interface NativeBotModule {
     /** Update kinds this module cares about (passed to `getUpdates.allowed_updates`). */
     val allowedUpdates: List<String>
 
-    fun onStart(client: TelegramBotApiClient, log: (String, String) -> Unit) {}
+    /** Optional lifecycle hook; modules without startup work need no override. */
+    fun onStart(client: TelegramBotApiClient, log: (String, String) -> Unit) { /* no startup work */ }
 
     suspend fun onUpdate(client: TelegramBotApiClient, update: JsonObject, log: (String, String) -> Unit)
 
     /** Called periodically (default once a minute) for scheduled work such as queue flushes. */
-    suspend fun onTick(client: TelegramBotApiClient, log: (String, String) -> Unit) {}
+    /** Optional periodic hook; modules without scheduled work need no override. */
+    suspend fun onTick(client: TelegramBotApiClient, log: (String, String) -> Unit) { /* no periodic work */ }
 
     /**
      * Heartbeat nudge after the CPU may have slept: coroutine `delay()` runs on the monotonic clock,

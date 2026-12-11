@@ -192,7 +192,6 @@ class TdAccountSession(
 
         val username = trimmed
             .removePrefix("https://t.me/")
-            .removePrefix("http://t.me/")
             .removePrefix("t.me/")
             .removePrefix("@")
             .trim('/')

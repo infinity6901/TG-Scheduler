@@ -24,10 +24,11 @@ interface BotRunner {
     fun onNetworkAvailable()
 
     /**
-     * Doze keep-alive tick (CPU was just woken by the heartbeat alarm). Runners may unstick a stalled
-     * poller and run overdue wall-clock work. Must return quickly; heavy work is launched, not awaited.
+     * Doze keep-alive tick (CPU was just woken by the heartbeat alarm). Implementations may unstick a
+     * stalled poller and run overdue wall-clock work. Must return quickly; default runners have no
+     * heartbeat work, and heavy work must be launched rather than awaited.
      */
-    fun onHeartbeat(nowMs: Long) {}
+    fun onHeartbeat(nowMs: Long) { /* no heartbeat work */ }
 
     /** Invoked once when the runner terminates on its own (crash / unrecoverable error). */
     var onTerminated: (() -> Unit)?

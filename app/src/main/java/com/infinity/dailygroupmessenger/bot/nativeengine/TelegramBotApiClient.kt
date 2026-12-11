@@ -23,7 +23,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.net.HttpURLConnection
-import java.net.URL
+import java.net.URI
 import java.util.concurrent.atomic.AtomicReference
 
 /** Non-retryable Bot API error (bad request, forbidden, invalid token, ...). */
@@ -198,7 +198,7 @@ class TelegramBotApiClient(
         readTimeoutMs: Int
     ): JsonElement = withContext(Dispatchers.IO) {
         ensureActive()
-        val connection = (URL("$baseUrl/bot$token/$method").openConnection() as HttpURLConnection)
+        val connection = (URI.create("$baseUrl/bot$token/$method").toURL().openConnection() as HttpURLConnection)
         currentConnection.set(connection)
         val cancelHook = coroutineContext.job.invokeOnCompletion { cause ->
             if (cause is CancellationException) runCatching { connection.disconnect() }
@@ -218,10 +218,9 @@ class TelegramBotApiClient(
             val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
             val description = root?.get("description")?.jsonPrimitive?.contentOrNull
                 ?: "HTTP $code"
-            val retryAfter = root?.get("parameters")?.jsonObject
-                ?.get("retry_after")?.jsonPrimitive?.longOrNull
-                ?: root?.get("parameters")?.jsonObject
-                    ?.get("retry_after")?.jsonPrimitive?.intOrNull?.toLong()
+            val retryAfterValue = root?.get("parameters")?.jsonObject?.get("retry_after")?.jsonPrimitive
+            val retryAfter = retryAfterValue?.longOrNull
+                ?: retryAfterValue?.intOrNull?.toLong()
                 ?: 5L
 
             when {
@@ -229,10 +228,11 @@ class TelegramBotApiClient(
                 code == 429 -> throw TelegramRateLimitException(retryAfter.coerceAtLeast(1L))
                 code !in 200..299 ->
                     throw TelegramApiException(code, description)
-                root?.get("ok")?.jsonPrimitive?.booleanOrNull != true ->
-                    throw TelegramApiException(code, description)
             }
-            root?.get("result") ?: JsonNull
+            val successfulResponse = root?.takeIf {
+                it["ok"]?.jsonPrimitive?.booleanOrNull == true
+            } ?: throw TelegramApiException(code, description)
+            successfulResponse["result"] ?: JsonNull
         } finally {
             cancelHook.dispose()
             currentConnection.compareAndSet(connection, null)

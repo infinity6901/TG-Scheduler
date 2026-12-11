@@ -54,6 +54,15 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         val messages = ArrayList<TdApi.Message>()
     }
 
+    private data class LiveLoopContext(
+        val session: TdAccountSession,
+        val config: ForwarderConfig,
+        val sources: Map<Long, String>,
+        val targetId: Long,
+        val albums: MutableMap<Long, Pending>,
+        val statePath: File
+    )
+
     private class FatalForwarderException(message: String) : Exception(message)
 
     override suspend fun start(context: Context?, config: BotConfig, workDir: File, onLog: (String, String) -> Unit) {
@@ -206,47 +215,97 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
     ): ForwarderState {
         var state = initial
         for ((chatId, ref) in sources) {
-            val lastSeen = state.lastSeen[chatId.toString()]
-            val wanted: List<TdApi.Message> = when {
-                lastSeen != null -> {
-                    var cursor = checkNotNull(lastSeen)
-                    while (true) {
-                        val batch = fetchHistory(session, chatId, minIdExclusive = cursor, maxCount = CATCH_UP_MAX)
-                        if (batch.isEmpty()) break
-                        state = processUnits(
-                            session,
-                            cfg,
-                            targetId,
-                            ForwardGrouping.group(batch, { it.id }, { it.mediaAlbumId }),
-                            state,
-                            statePath
-                        )
-                        val newest = batch.last().id
-                        if (batch.size < CATCH_UP_MAX || newest <= cursor) break
-                        cursor = newest
-                    }
-                    emptyList()
-                }
-                cfg.backfillOnStart > 0 -> fetchHistory(session, chatId, 0L, cfg.backfillOnStart)
-                else -> {
-                    // First start: begin with new posts only, remember where "now" is.
-                    val newest = fetchHistory(session, chatId, 0L, 1).firstOrNull()
-                    if (newest != null) state = state.withLastSeen(chatId, newest.id)
-                    emptyList()
-                }
-            }
-            if (cfg.backfillOnStart > 0 && lastSeen != null) {
-                val extra = fetchHistory(session, chatId, 0L, cfg.backfillOnStart)
-                    .filter { m -> wanted.none { it.id == m.id } }
-                state = processUnits(session, cfg, targetId, ForwardGrouping.group(wanted + extra, { it.id }, { it.mediaAlbumId }), state, statePath)
-            } else {
-                state = processUnits(session, cfg, targetId, ForwardGrouping.group(wanted, { it.id }, { it.mediaAlbumId }), state, statePath)
-            }
-            if (wanted.isNotEmpty()) log("INFO", "Caught up $ref (${wanted.size} post(s) checked).")
+            state = catchUpSource(session, cfg, chatId, ref, targetId, state, statePath)
         }
         saveState(statePath, state)
         return state
     }
+
+    private suspend fun catchUpSource(
+        session: TdAccountSession,
+        cfg: ForwarderConfig,
+        chatId: Long,
+        ref: String,
+        targetId: Long,
+        initial: ForwarderState,
+        statePath: File
+    ): ForwarderState {
+        val lastSeen = initial.lastSeen[chatId.toString()]
+        var state = initial
+        if (lastSeen != null) state = forwardNewHistory(session, cfg, chatId, targetId, state, statePath, lastSeen)
+        val catchUp = initialCatchUpMessages(session, cfg, chatId, state, lastSeen)
+        state = catchUp.state
+        val wanted = catchUp.messages
+        val messages = if (cfg.backfillOnStart > 0 && lastSeen != null) {
+            val extra = fetchHistory(session, chatId, 0L, cfg.backfillOnStart)
+            wanted + extra.filter { message -> wanted.none { it.id == message.id } }
+        } else {
+            wanted
+        }
+        if (messages.isNotEmpty()) state = processHistory(session, cfg, targetId, messages, state, statePath)
+        if (wanted.isNotEmpty()) log("INFO", "Caught up $ref (${wanted.size} post(s) checked).")
+        return state
+    }
+
+    private suspend fun forwardNewHistory(
+        session: TdAccountSession,
+        cfg: ForwarderConfig,
+        chatId: Long,
+        targetId: Long,
+        initial: ForwarderState,
+        statePath: File,
+        lastSeen: Long
+    ): ForwarderState {
+        var state = initial
+        var cursor = lastSeen
+        while (true) {
+            val batch = fetchHistory(session, chatId, minIdExclusive = cursor, maxCount = CATCH_UP_MAX)
+            if (batch.isEmpty()) break
+            state = processHistory(session, cfg, targetId, batch, state, statePath)
+            val newest = batch.last().id
+            if (batch.size < CATCH_UP_MAX || newest <= cursor) break
+            cursor = newest
+        }
+        return state
+    }
+
+    private data class CatchUpHistory(val state: ForwarderState, val messages: List<TdApi.Message>)
+
+    private suspend fun initialCatchUpMessages(
+        session: TdAccountSession,
+        cfg: ForwarderConfig,
+        chatId: Long,
+        state: ForwarderState,
+        lastSeen: Long?
+    ): CatchUpHistory = when {
+        lastSeen != null -> CatchUpHistory(state, emptyList())
+        cfg.backfillOnStart > 0 -> CatchUpHistory(
+            state,
+            fetchHistory(session, chatId, 0L, cfg.backfillOnStart)
+        )
+        else -> {
+            // First start: begin with new posts only, remember where "now" is.
+            val newest = fetchHistory(session, chatId, 0L, 1).firstOrNull()
+            val updatedState = newest?.let { state.withLastSeen(chatId, it.id) } ?: state
+            CatchUpHistory(updatedState, emptyList())
+        }
+    }
+
+    private suspend fun processHistory(
+        session: TdAccountSession,
+        cfg: ForwarderConfig,
+        targetId: Long,
+        messages: List<TdApi.Message>,
+        state: ForwarderState,
+        statePath: File
+    ): ForwarderState = processUnits(
+        session,
+        cfg,
+        targetId,
+        ForwardGrouping.group(messages, { it.id }, { it.mediaAlbumId }),
+        state,
+        statePath
+    )
 
     private suspend fun fetchHistory(
         session: TdAccountSession,
@@ -290,6 +349,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         var state = initial
         var lastRetryMs = System.currentTimeMillis()
         val albums = LinkedHashMap<Long, Pending>()
+        val loop = LiveLoopContext(session, cfg, sources, targetId, albums, statePath)
         while (currentCoroutineContext().isActive) {
             if (AccountLocks.isYieldRequested(cfg.accountId)) {
                 log("INFO", "Account needed by another task; pausing the forwarder briefly.")
@@ -300,24 +360,45 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
 
             val msg = withTimeoutOrNull(1_000L) { incoming.receiveCatching().getOrNull() }
             val now = System.currentTimeMillis()
-            if (msg != null && sources.containsKey(msg.chatId)) {
-                if (msg.mediaAlbumId != 0L) {
-                    bufferAlbumPart(albums, msg, now)
-                } else {
-                    state = processUnits(session, cfg, targetId, listOf(listOf(msg)), state, statePath)
-                }
-            }
+            if (msg != null) state = handleLiveMessage(loop, state, msg, now)
             if (state.failed.isNotEmpty() && now - lastRetryMs >= RETRY_FAILED_EVERY_MS) {
                 lastRetryMs = now
                 state = retryFailed(session, cfg, targetId, state, statePath)
             }
             val units = takeReadyAlbums(albums, now)
-            if (units.isNotEmpty()) state = processUnits(session, cfg, targetId, units, state, statePath)
+            state = processReadyAlbums(loop, units, state)
             if (_status.value.status == BotStatus.RECONNECTING) {
                 _status.value = _status.value.copy(status = BotStatus.RUNNING)
             }
         }
     }
+
+    private suspend fun handleLiveMessage(
+        loop: LiveLoopContext,
+        initial: ForwarderState,
+        message: TdApi.Message,
+        now: Long
+    ): ForwarderState {
+        if (!loop.sources.containsKey(message.chatId)) return initial
+        if (message.mediaAlbumId != 0L) {
+            bufferAlbumPart(loop.albums, message, now)
+            return initial
+        }
+        return processUnits(loop.session, loop.config, loop.targetId, listOf(listOf(message)), initial, loop.statePath)
+    }
+
+    private suspend fun processReadyAlbums(
+        loop: LiveLoopContext,
+        units: List<List<TdApi.Message>>,
+        state: ForwarderState
+    ): ForwarderState = if (units.isEmpty()) state else processUnits(
+        loop.session,
+        loop.config,
+        loop.targetId,
+        units,
+        state,
+        loop.statePath
+    )
 
     /** Re-fetches posts whose forward failed earlier and tries them again. */
     private suspend fun retryFailed(

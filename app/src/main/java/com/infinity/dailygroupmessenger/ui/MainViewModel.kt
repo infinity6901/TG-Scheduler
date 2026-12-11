@@ -40,6 +40,19 @@ data class LoginDialogState(
     val errorText: String? = null
 )
 
+data class ScheduleSettings(
+    val apiId: Int,
+    val apiHash: String,
+    val windowStart: String,
+    val windowEnd: String,
+    val message: String,
+    val groupsText: String,
+    val shuffleGroups: Boolean,
+    val minDelaySec: Int,
+    val maxDelaySec: Int,
+    val dailyBotToken: String
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val store = ConfigStore(application)
@@ -94,22 +107,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refresh()
     }
 
-    fun saveSettingsAndReschedule(
-        apiId: Int,
-        apiHash: String,
-        windowStart: String,
-        windowEnd: String,
-        message: String,
-        groupsText: String,
-        shuffleGroups: Boolean,
-        minDelaySec: Int,
-        maxDelaySec: Int,
-        dailyBotToken: String
-    ) {
-        val groups = groupsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        val minD = minDelaySec.coerceAtLeast(0)
-        val maxD = maxDelaySec.coerceAtLeast(minD)
-        val token = dailyBotToken.trim()
+    fun saveSettingsAndReschedule(settings: ScheduleSettings) {
+        val groups = settings.groupsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val minD = settings.minDelaySec.coerceAtLeast(0)
+        val maxD = settings.maxDelaySec.coerceAtLeast(minD)
+        val token = settings.dailyBotToken.trim()
         store.updateConfig {
             val bots = when {
                 it.bots.isEmpty() && token.isBlank() -> it.bots
@@ -118,10 +120,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         name = "Daily Bot",
                         token = token,
                         chatIds = groups,
-                        message = message,
-                        windowStart = windowStart.trim(),
-                        windowEnd = windowEnd.trim(),
-                        shuffleChats = shuffleGroups,
+                        message = settings.message,
+                        windowStart = settings.windowStart.trim(),
+                        windowEnd = settings.windowEnd.trim(),
+                        shuffleChats = settings.shuffleGroups,
                         minDelayBetweenChatsSec = minD,
                         maxDelayBetweenChatsSec = maxD
                     )
@@ -130,23 +132,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (index == 0) bot.copy(
                         token = token,
                         chatIds = groups,
-                        message = message,
-                        windowStart = windowStart.trim(),
-                        windowEnd = windowEnd.trim(),
-                        shuffleChats = shuffleGroups,
+                        message = settings.message,
+                        windowStart = settings.windowStart.trim(),
+                        windowEnd = settings.windowEnd.trim(),
+                        shuffleChats = settings.shuffleGroups,
                         minDelayBetweenChatsSec = minD,
                         maxDelayBetweenChatsSec = maxD
                     ) else bot
                 }
             }
             it.copy(
-                defaultApiId = apiId,
-                defaultApiHash = apiHash.trim(),
-                windowStart = windowStart.trim(),
-                windowEnd = windowEnd.trim(),
-                message = message,
+                defaultApiId = settings.apiId,
+                defaultApiHash = settings.apiHash.trim(),
+                windowStart = settings.windowStart.trim(),
+                windowEnd = settings.windowEnd.trim(),
+                message = settings.message,
                 groups = groups,
-                shuffleGroups = shuffleGroups,
+                shuffleGroups = settings.shuffleGroups,
                 minDelayBetweenGroupsSec = minD,
                 maxDelayBetweenGroupsSec = maxD,
                 bots = bots

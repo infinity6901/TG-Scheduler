@@ -574,7 +574,7 @@ private fun ScheduleTab(
             modifier = Modifier.fillMaxWidth(),
             enabled = ScheduleCalculator.isValidTime(windowStart) && ScheduleCalculator.isValidTime(windowEnd),
             onClick = {
-                vm.saveSettingsAndReschedule(
+                vm.saveSettingsAndReschedule(ScheduleSettings(
                     apiId = apiId.toIntOrNull() ?: 0,
                     apiHash = apiHash,
                     windowStart = windowStart,
@@ -585,7 +585,7 @@ private fun ScheduleTab(
                     minDelaySec = minDelay.toIntOrNull() ?: 3,
                     maxDelaySec = maxDelay.toIntOrNull() ?: 8,
                     dailyBotToken = botApiToken
-                )
+                ))
                 Toast.makeText(ctx, "Saved & randomized schedules", Toast.LENGTH_SHORT).show()
             }
         ) {

@@ -2,6 +2,7 @@ package com.infinity.dailygroupmessenger.bot.data
 
 import android.content.Context
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
+import com.infinity.dailygroupmessenger.bot.pythonengine.RuntimeCompanion
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -26,10 +27,11 @@ class BotStore(context: Context) {
 
     fun loadBots(): List<BotConfig> = runCatching {
         if (!configFile.exists()) emptyList()
-        else json.decodeFromString(botsSerializer, configFile.readText())
+        else json.decodeFromString(botsSerializer, configFile.readText()).filter { BOT_ID_PATTERN.matches(it.id) }
     }.getOrDefault(emptyList())
 
     fun saveBots(bots: List<BotConfig>) {
+        require(bots.all { BOT_ID_PATTERN.matches(it.id) }) { INVALID_BOT_ID_MESSAGE }
         configFile.parentFile?.mkdirs()
         configFile.writeText(json.encodeToString(botsSerializer, bots))
     }
@@ -48,11 +50,13 @@ class BotStore(context: Context) {
     fun findBot(botId: String): BotConfig? = loadBots().firstOrNull { it.id == botId }
 
     fun deleteBot(botId: String) {
+        require(BOT_ID_PATTERN.matches(botId)) { INVALID_BOT_ID_MESSAGE }
         saveBots(loadBots().filterNot { it.id == botId })
         botsRoot().resolve(botId).deleteRecursively()
+        RuntimeCompanion.requestDeleteBotData(appContext, botId)
     }
 
-    fun workspaceDir(botId: String): File = botsRoot().resolve(botId).apply { mkdirs() }
+    fun workspaceDir(botId: String): File = botsRoot().resolve(safeBotId(botId)).apply { mkdirs() }
 
     fun dataDir(botId: String): File = File(workspaceDir(botId), "data").apply { mkdirs() }
 
@@ -109,9 +113,16 @@ class BotStore(context: Context) {
         envVars = bot.envVars.mapValues { (key, value) -> SecretRedactor.redactEnvValue(key, value) }
     )
 
+    private fun safeBotId(botId: String): String {
+        require(BOT_ID_PATTERN.matches(botId)) { INVALID_BOT_ID_MESSAGE }
+        return botId
+    }
+
     private fun botsRoot(): File = File(appContext.filesDir, "bots").apply { mkdirs() }
 
     companion object {
         const val CONFIG_FILE_NAME = "bots_config.json"
+        private val BOT_ID_PATTERN = Regex("[A-Za-z0-9_-]{1,128}")
+        private const val INVALID_BOT_ID_MESSAGE = "Bot id contains unsupported path characters"
     }
 }

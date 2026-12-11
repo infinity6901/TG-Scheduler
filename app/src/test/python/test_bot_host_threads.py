@@ -1,4 +1,4 @@
-"""Local tests for bot_host thread tracking. Run: python3 -m unittest discover -s app/src/test/python"""
+"""Local tests for bot_host thread tracking in the Python runtime companion."""
 import os
 import sys
 import tempfile
@@ -7,7 +7,15 @@ import threading
 import time
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "main", "python"))
+sys.path.insert(
+    0,
+    os.path.abspath(
+        os.path.join(
+            os.path.dirname(__file__), "..", "..", "..", "..", "bot-hosting-runtime",
+            "bot-runtime", "src", "main", "python"
+        )
+    ),
+)
 os.environ["BOT_HARD_STOP_DELAY"] = "0.3"
 import builtins
 

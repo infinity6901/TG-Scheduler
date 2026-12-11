@@ -21,3 +21,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "DailyGroupMessenger"
 include(":app")
+include(":bot-runtime-api", ":bot-runtime")
+project(":bot-runtime-api").projectDir = file("bot-hosting-runtime/bot-runtime-api")
+project(":bot-runtime").projectDir = file("bot-hosting-runtime/bot-runtime")

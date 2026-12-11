@@ -1,162 +1,402 @@
 package com.infinity.dailygroupmessenger.bot.pythonengine
 
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.IBinder
+import android.os.ParcelFileDescriptor
+import android.util.Base64
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
 import com.infinity.dailygroupmessenger.bot.model.BotRunState
 import com.infinity.dailygroupmessenger.bot.model.BotStatus
 import com.infinity.dailygroupmessenger.bot.runtime.BotRunner
-import kotlinx.coroutines.CancellationException
+import com.infinity.dailygroupmessenger.runtimeapi.IBotHostBridge
+import com.infinity.dailygroupmessenger.runtimeapi.IBotRuntimeEvents
+import com.infinity.dailygroupmessenger.runtimeapi.IBotRuntimeService
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 
-/**
- * Lifecycle wrapper for a user-supplied Python script running on the embedded interpreter.
- * The blocking `run_bot` call happens on a dedicated IO coroutine; [stop] sets the Python-side
- * stop event and cancels the scope. Scripts that never return cannot be hard-killed in CPython,
- * so the runner marks itself stopped and lets the daemon thread wind down on its own.
- */
+/** Runs untrusted bot source in the separately installed, permission-minimal runtime APK. */
 class PythonBotRunner(override val botId: String) : BotRunner {
-
     override var onTerminated: (() -> Unit)? = null
 
     private val _status = MutableStateFlow(BotRunState(botId = botId))
     override val status: StateFlow<BotRunState> = _status.asStateFlow()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val stopping = AtomicBoolean(false)
+    private val terminated = AtomicBoolean(false)
+    private val active = AtomicBoolean(false)
+    private val finished = CompletableDeferred<String?>()
+    private val connections = ConcurrentHashMap.newKeySet<HttpURLConnection>()
+    private val json = Json { ignoreUnknownKeys = true }
 
-    private var scope: CoroutineScope? = null
-    private var job: Job? = null
-
-    @Volatile
-    private var stopping = false
-
-    @Volatile
-    private var terminated = false
-
-    @Volatile
-    private var logSink: (String, String) -> Unit = { _, _ -> }
-
-    private val pythonSink = object : PythonLogSink {
-        override fun log(level: String, text: String) {
-            this@PythonBotRunner.log(level, text)
-        }
-    }
+    @Volatile private var service: IBotRuntimeService? = null
+    @Volatile private var appContext: Context? = null
+    @Volatile private var hostBridge: IBotHostBridge? = null
+    @Volatile private var hostBridgeStub: HostBridge? = null
+    @Volatile private var bound = false
+    @Volatile private var logSink: (String, String) -> Unit = { _, _ -> }
 
     override suspend fun start(
-        context: android.content.Context?,
+        context: Context?,
         config: BotConfig,
         workDir: File,
         onLog: (String, String) -> Unit
     ) {
-        if (scope != null) return
-        logSink = onLog
+        if (active.get()) return
+        val ctx = context?.applicationContext
+            ?: throw IllegalArgumentException("Context required to start the Python runtime")
+        require(botId.matches(BOT_ID_PATTERN)) { "Bot id contains unsupported path characters" }
         val script = File(workDir, "script.py")
-        if (!script.exists()) {
-            throw IllegalArgumentException("No .py script imported for this bot")
+        require(script.isFile) { "No .py script imported for this bot" }
+        val source = script.readText(Charsets.UTF_8)
+        require(source.toByteArray(Charsets.UTF_8).size <= MAX_SCRIPT_BYTES) {
+            "Python script is larger than the 512 KiB runtime limit"
         }
-        val ctx = context ?: throw IllegalArgumentException("Context required to start the Python engine")
-        PythonRuntimeBridge.ensureStarted(ctx.applicationContext)
 
-        stopping = false
-        terminated = false
-        updateStatus(BotStatus.STARTING)
-        log("INFO", "Starting Python bot '${config.name}' (${script.name}).")
-
-        val env = buildEnv(config, workDir)
+        val env = buildEnv(config)
         val envJson = buildJsonObject { env.forEach { (key, value) -> put(key, value) } }.toString()
+        require(envJson.toByteArray(Charsets.UTF_8).size <= MAX_ENV_BYTES) {
+            "Bot environment exceeds the 128 KiB runtime limit"
+        }
 
-        val supervisor = SupervisorJob()
-        val runnerScope = CoroutineScope(supervisor + Dispatchers.IO)
-        scope = runnerScope
-        job = runnerScope.launch {
-            try {
+        appContext = ctx
+        logSink = onLog
+        stopping.set(false)
+        terminated.set(false)
+        active.set(true)
+        updateStatus(BotStatus.STARTING)
+        log("INFO", "Starting Python bot '${config.name}' in the isolated runtime companion.")
+        val remote: IBotRuntimeService
+        try {
+            remote = bindRuntime(ctx)
+            service = remote
+            val scopedBridge = createHostBridge()
+            hostBridgeStub = scopedBridge
+            hostBridge = scopedBridge
+        } catch (e: Throwable) {
+            active.set(false)
+            updateStatus(BotStatus.ERROR, e.message ?: e.javaClass.simpleName)
+            throw e
+        }
+        val eventSink = object : IBotRuntimeEvents.Stub() {
+            override fun onLog(level: String, text: String) = log(level, text)
+            override fun onStarted() {
                 updateStatus(BotStatus.RUNNING)
-                PythonRuntimeBridge.runScript(
-                    botId = botId,
-                    scriptPath = script.absolutePath,
-                    envJson = envJson,
-                    workDir = workDir.absolutePath,
-                    dataDir = File(workDir, "data").apply { mkdirs() }.absolutePath,
-                    extraDir = File(workDir, "extra").apply { mkdirs() }.absolutePath,
-                    sink = pythonSink
-                )
-                if (!stopping) {
+                // The companion has imported legacy data before it emits onStarted. The helper
+                // copy is now authoritative, so remove the old host-app copy.
+                scope.launch {
+                    File(ctx.filesDir, "bots/$botId/data").deleteRecursively()
+                }
+            }
+            override fun onFinished(errorMessage: String?) {
+                finished.complete(errorMessage)
+                active.set(false)
+                hostBridgeStub?.revoke()
+                if (errorMessage != null && !stopping.get()) {
+                    log("ERROR", "Python runtime failed: $errorMessage")
+                    updateStatus(BotStatus.ERROR, errorMessage)
+                    finishUnexpectedly()
+                } else if (!stopping.get()) {
                     log("WARN", "Python script returned; bot stopped.")
                     updateStatus(BotStatus.ERROR, "Script exited")
                     finishUnexpectedly()
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                log("ERROR", "Python error: ${e.message ?: e.javaClass.simpleName}")
-                updateStatus(BotStatus.ERROR, e.message ?: e.javaClass.simpleName)
-                if (!stopping) finishUnexpectedly()
+                unbindRuntime()
             }
+        }
+
+        try {
+            val pipe = ParcelFileDescriptor.createPipe()
+            val readSide = pipe[0]
+            val writeSide = pipe[1]
+            val transferError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val transfer = scope.launch {
+                try {
+                    writeWorkspaceArchive(workDir, writeSide)
+                } catch (t: Throwable) {
+                    transferError.set(t)
+                    runCatching { writeSide.close() }
+                }
+            }
+            try {
+                remote.startBot(botId, config.name, source, envJson, readSide, hostBridge!!, eventSink)
+            } catch (e: Throwable) {
+                runCatching { readSide.close() }
+                runCatching { writeSide.close() }
+                transfer.cancel()
+                throw e
+            } finally {
+                runCatching { readSide.close() }
+            }
+            transfer.join()
+            transferError.get()?.let { throw IllegalStateException("Could not transfer the bot workspace", it) }
+        } catch (e: Throwable) {
+            active.set(false)
+            hostBridgeStub?.revoke()
+            hostBridgeStub = null
+            hostBridge = null
+            unbindRuntime()
+            updateStatus(BotStatus.ERROR, e.message ?: e.javaClass.simpleName)
+            throw e
         }
     }
 
     override suspend fun stop(timeoutMs: Long) {
-        stopping = true
+        stopping.set(true)
         updateStatus(BotStatus.STOPPING)
-        PythonRuntimeBridge.stopScript(botId)
-        val current = job
-        job = null
-        scope = null
-        current?.cancel()
-        withTimeoutOrNull(timeoutMs.coerceAtLeast(1_000L)) { current?.join() }
-        // Stay in STOPPING until the interpreter confirms every thread of this bot is gone.
-        val survivors = awaitThreadsGone()
-        if (survivors > 0) {
-            val msg = "$survivors thread(s) of this bot did not exit (blocked in a native call); " +
-                "they are forced out when the call returns."
-            log("WARN", msg)
-            updateStatus(BotStatus.STOPPED, msg)
+        if (!active.get()) {
+            unbindRuntime()
+            updateStatus(BotStatus.STOPPED)
+            return
+        }
+        stopActiveBot(timeoutMs)
+    }
+
+    private suspend fun stopActiveBot(timeoutMs: Long) {
+        connections.forEach { runCatching { it.disconnect() } }
+        connections.clear()
+        runCatching { service?.stopBot(botId) }
+        val error = runCatching {
+            withTimeout(timeoutMs.coerceAtLeast(1_000L)) { finished.await() }
+        }.exceptionOrNull()
+        active.set(false)
+        hostBridgeStub?.revoke()
+        hostBridgeStub = null
+        hostBridge = null
+        unbindRuntime()
+        if (error != null) {
+            val message = "Runtime did not confirm stop before timeout: ${error.message.orEmpty()}".trim()
+            log("WARN", message)
+            updateStatus(BotStatus.STOPPED, message)
         } else {
             updateStatus(BotStatus.STOPPED)
             log("INFO", "Stopped.")
         }
     }
 
-    /** Polls the interpreter until the bot has no live threads or [THREAD_CONFIRM_MS] passed; returns survivors. */
-    private suspend fun awaitThreadsGone(): Int {
-        val deadline = System.currentTimeMillis() + THREAD_CONFIRM_MS
-        var count = PythonRuntimeBridge.liveThreadCount(botId)
-        while (count > 0 && System.currentTimeMillis() < deadline) {
-            kotlinx.coroutines.delay(200L)
-            count = PythonRuntimeBridge.liveThreadCount(botId)
+    override fun onNetworkAvailable() = Unit
+
+    private suspend fun bindRuntime(context: Context): IBotRuntimeService =
+        suspendCancellableCoroutine { continuation ->
+            check(context.packageManager.checkSignatures(context.packageName, RUNTIME_PACKAGE) == PackageManager.SIGNATURE_MATCH) {
+                "Install the matching TG Scheduler Python Runtime companion APK"
+            }
+            val connection = newServiceConnection(continuation)
+            runtimeConnection = connection
+            val intent = Intent().setComponent(ComponentName(RUNTIME_PACKAGE, RUNTIME_SERVICE))
+            try {
+                bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+                check(bound) { "Python runtime companion is not installed" }
+            } catch (e: Throwable) {
+                if (continuation.isActive) continuation.resumeWith(Result.failure(e))
+                return@suspendCancellableCoroutine
+            }
+            continuation.invokeOnCancellation { unbindRuntime() }
+            awaitRuntimeConnection(continuation)
         }
-        return count
+
+    private fun newServiceConnection(continuation: kotlinx.coroutines.CancellableContinuation<IBotRuntimeService>) =
+        object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                val remote = IBotRuntimeService.Stub.asInterface(binder)
+                service = remote
+                if (continuation.isActive) continuation.resume(remote)
+            }
+
+            override fun onServiceDisconnected(name: ComponentName) {
+                service = null
+                hostBridgeStub?.revoke()
+                if (active.get() && !stopping.get()) onRuntimeDisconnected()
+            }
+        }
+
+    private fun onRuntimeDisconnected() {
+        val message = "Isolated Python runtime process disconnected"
+        log("ERROR", message)
+        updateStatus(BotStatus.ERROR, message)
+        finishUnexpectedly()
+        finished.complete(message)
     }
 
-    override fun onNetworkAvailable() {
-        // Python scripts own their networking; nothing to wake up here.
+    private fun awaitRuntimeConnection(continuation: kotlinx.coroutines.CancellableContinuation<IBotRuntimeService>) {
+        scope.launch {
+            try {
+                withTimeout(BIND_TIMEOUT_MS) {
+                    while (continuation.isActive && service == null) kotlinx.coroutines.delay(25)
+                }
+            } catch (e: Throwable) {
+                if (continuation.isActive) continuation.resumeWith(Result.failure(
+                    IllegalStateException("Could not connect to the Python runtime companion", e)
+                ))
+                unbindRuntime()
+            }
+        }
     }
 
-    private fun buildEnv(config: BotConfig, workDir: File): Map<String, String> {
-        val env = LinkedHashMap<String, String>()
-        env.putAll(config.envVars)
-        env["BOT_ID"] = config.id
-        env["BOT_NAME"] = config.name
-        env["BOT_WORK_DIR"] = workDir.absolutePath
-        env["BOT_DATA_DIR"] = File(workDir, "data").apply { mkdirs() }.absolutePath
-        env["BOT_EXTRA_DIR"] = File(workDir, "extra").apply { mkdirs() }.absolutePath
-        if (config.botToken.isNotBlank() && env["BOT_TOKEN"].isNullOrBlank()) {
-            env["BOT_TOKEN"] = config.botToken
+    @Volatile private var runtimeConnection: ServiceConnection? = null
+
+    private fun unbindRuntime() {
+        val context = appContext ?: return
+        val connection = runtimeConnection ?: return
+        runtimeConnection = null
+        if (bound) runCatching { context.unbindService(connection) }
+        bound = false
+        service = null
+    }
+
+    private fun createHostBridge(): HostBridge = HostBridge()
+
+    private inner class HostBridge : IBotHostBridge.Stub() {
+        private val revoked = AtomicBoolean(false)
+
+        override fun httpRequest(
+            method: String,
+            url: String,
+            headersJson: String,
+            bodyBase64: String,
+            timeoutMs: Int
+        ): String {
+            requireActive()
+            require(url.length <= MAX_URL_CHARS) { "URL is too long" }
+            require(headersJson.length <= MAX_HEADERS_CHARS) { "HTTP headers are too large" }
+            val verb = method.uppercase()
+            require(verb in ALLOWED_METHODS) { "Unsupported HTTP method" }
+            require(bodyBase64.length <= MAX_BASE64_DATA_CHARS) { "HTTP request body exceeds 512 KiB" }
+            val headers = json.parseToJsonElement(headersJson).jsonObject
+            val parsedUrl = URI(url).toURL()
+            require(parsedUrl.protocol.equals("https", ignoreCase = true)) {
+                "Only HTTPS URLs are supported"
+            }
+            val connection = parsedUrl.openConnection() as? HttpURLConnection
+                ?: throw IllegalArgumentException("Only HTTPS URLs are supported")
+            connections += connection
+            return try {
+                connection.requestMethod = verb
+                connection.connectTimeout = timeoutMs.coerceIn(1_000, MAX_HTTP_TIMEOUT_MS)
+                connection.readTimeout = timeoutMs.coerceIn(1_000, MAX_HTTP_TIMEOUT_MS)
+                connection.instanceFollowRedirects = false
+                connection.useCaches = false
+                headers.forEach { (key, value) -> connection.setRequestProperty(key, value.jsonPrimitive.content) }
+                if (verb in BODY_METHODS && bodyBase64.isNotEmpty()) {
+                    connection.doOutput = true
+                    val body = Base64.decode(bodyBase64, Base64.DEFAULT)
+                    require(body.size <= MAX_DATA_BYTES) { "HTTP request body exceeds 512 KiB" }
+                    connection.outputStream.use { it.write(body) }
+                }
+                val status = connection.responseCode
+                val response = runCatching { connection.inputStream }.getOrElse { connection.errorStream }
+                val bytes = response?.use(::readCapped) ?: ByteArray(0)
+                val responseHeaders = buildMap<String, String> {
+                    connection.headerFields.forEach { (key, values) ->
+                        if (key != null) put(key, values.orEmpty().joinToString(","))
+                    }
+                }
+                val responseHeadersJson = json.encodeToString(responseHeaders)
+                require(responseHeadersJson.length <= MAX_HEADERS_CHARS) { "HTTP response headers are too large" }
+                buildJsonObject {
+                    put("status", status)
+                    put("headers", json.parseToJsonElement(responseHeadersJson))
+                    put("body", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                }.toString()
+            } finally {
+                connections.remove(connection)
+                connection.disconnect()
+            }
         }
-        return env
+
+        private fun requireActive() {
+            check(!revoked.get() && active.get()) { "Bot runtime capability has been revoked" }
+        }
+
+        fun revoke() { revoked.set(true) }
+    }
+
+    private fun buildEnv(config: BotConfig): Map<String, String> = LinkedHashMap<String, String>().apply {
+        putAll(config.envVars)
+        this["BOT_ID"] = config.id
+        this["BOT_NAME"] = config.name
+        this["BOT_WORK_DIR"] = "bot://work/"
+        this["BOT_DATA_DIR"] = "bot://data/"
+        this["BOT_EXTRA_DIR"] = "bot://extra/"
+        if (config.botToken.isNotBlank() && this["BOT_TOKEN"].isNullOrBlank()) this["BOT_TOKEN"] = config.botToken
+    }
+
+    private fun readCapped(stream: java.io.InputStream): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        while (true) {
+            val count = stream.read(buffer)
+            if (count < 0) break
+            require(out.size() + count <= MAX_DATA_BYTES) { "HTTP response exceeds the 512 KiB limit" }
+            out.write(buffer, 0, count)
+        }
+        return out.toByteArray()
+    }
+
+    private fun writeWorkspaceArchive(workDir: File, descriptor: ParcelFileDescriptor) {
+        var total = 0L
+        var entries = 0
+        ZipOutputStream(ParcelFileDescriptor.AutoCloseOutputStream(descriptor)).use { zip ->
+            listOf("data" to File(workDir, "data"), "extra" to File(workDir, "extra")).forEach { (prefix, root) ->
+                root.mkdirs()
+                val rootPath = root.canonicalFile.toPath()
+                fun add(file: File) {
+                    entries += 1
+                    require(entries <= MAX_ARCHIVE_ENTRIES) { "Bot workspace contains too many files" }
+                    require(!java.nio.file.Files.isSymbolicLink(file.toPath())) {
+                        "Bot workspace cannot contain symbolic links"
+                    }
+                    val canonical = file.canonicalFile.toPath()
+                    require(canonical.startsWith(rootPath)) { "Bot workspace entry escapes its root" }
+                    val relative = rootPath.relativize(canonical).toString().replace('\\', '/')
+                    val entryName = if (relative.isEmpty()) "$prefix/" else "$prefix/$relative" +
+                        if (file.isDirectory) "/" else ""
+                    zip.putNextEntry(ZipEntry(entryName))
+                    if (file.isFile) {
+                        total += file.length()
+                        require(total <= MAX_ARCHIVE_BYTES) { "Bot data and extras exceed 32 MiB" }
+                        file.inputStream().use { it.copyTo(zip) }
+                    } else if (file.isDirectory) {
+                        file.listFiles()?.sortedBy { it.name }?.forEach(::add)
+                            ?: error("Cannot read bot workspace directory")
+                    }
+                    zip.closeEntry()
+                }
+                add(root)
+            }
+        }
     }
 
     private fun finishUnexpectedly() {
-        if (terminated) return
-        terminated = true
-        if (!stopping) onTerminated?.invoke()
+        if (terminated.compareAndSet(false, true) && !stopping.get()) onTerminated?.invoke()
     }
 
     private fun updateStatus(status: String, error: String? = null) {
@@ -165,9 +405,7 @@ class PythonBotRunner(override val botId: String) : BotRunner {
             status = status,
             startedAtEpochMs = if (status == BotStatus.RUNNING && current.startedAtEpochMs == null) {
                 System.currentTimeMillis()
-            } else {
-                current.startedAtEpochMs
-            },
+            } else current.startedAtEpochMs,
             lastError = when {
                 error != null -> error
                 status == BotStatus.RUNNING -> null
@@ -182,7 +420,20 @@ class PythonBotRunner(override val botId: String) : BotRunner {
     }
 
     private companion object {
-        /** Graceful wait + forced exit + verification in bot_host take about 4-5 s. */
-        const val THREAD_CONFIRM_MS = 7_000L
+        const val RUNTIME_PACKAGE = RuntimeCompanion.PACKAGE_NAME
+        const val RUNTIME_SERVICE = RuntimeCompanion.SERVICE_NAME
+        const val BIND_TIMEOUT_MS = 15_000L
+        const val MAX_SCRIPT_BYTES = 512 * 1024
+        const val MAX_DATA_BYTES = 512 * 1024
+        const val MAX_ENV_BYTES = 128 * 1024
+        const val MAX_BASE64_DATA_CHARS = 700_000
+        const val MAX_HEADERS_CHARS = 32 * 1024
+        const val MAX_ARCHIVE_BYTES = 32L * 1024 * 1024
+        const val MAX_ARCHIVE_ENTRIES = 4096
+        const val MAX_URL_CHARS = 8_192
+        const val MAX_HTTP_TIMEOUT_MS = 60_000
+        val BOT_ID_PATTERN = Regex("[A-Za-z0-9_-]{1,128}")
+        val ALLOWED_METHODS = setOf("GET", "POST", "PUT", "DELETE", "HEAD")
+        val BODY_METHODS = setOf("POST", "PUT", "DELETE")
     }
 }

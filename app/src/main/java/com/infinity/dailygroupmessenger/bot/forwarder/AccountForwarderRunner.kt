@@ -1,6 +1,7 @@
 package com.infinity.dailygroupmessenger.bot.forwarder
 
 import android.content.Context
+import com.infinity.dailygroupmessenger.bot.data.TargetList
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
 import com.infinity.dailygroupmessenger.bot.model.BotRunState
 import com.infinity.dailygroupmessenger.bot.model.BotStatus
@@ -58,7 +59,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         val session: TdAccountSession,
         val config: ForwarderConfig,
         val sources: Map<Long, String>,
-        val targetId: Long,
+        val targetIds: List<Long>,
         val albums: MutableMap<Long, Pending>,
         val statePath: File
     )
@@ -163,8 +164,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
             session.sendRequest(TdApi.LoadChats(TdApi.ChatListMain(), 200))
 
             val sources = resolveAll(session, cfg.sources)
-            val targetId = resolveChat(session, cfg.target)
-                ?: throw FatalForwarderException("Could not find the target ${cfg.target}")
+            val targetIds = resolveTargets(session, cfg)
             if (sources.isEmpty()) throw FatalForwarderException("None of the source channels could be found (is the account a member?)")
             log("INFO", "Forwarding ${sources.size} source(s) as ${account.name}.")
             _status.value = BotRunState(
@@ -172,8 +172,8 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
             )
 
             var state = loadState(statePath)
-            state = catchUp(session, cfg, sources, targetId, state, statePath)
-            eventLoop(session, cfg, sources, targetId, incoming, state, statePath)
+            state = catchUp(session, cfg, sources, targetIds, state, statePath)
+            eventLoop(session, cfg, sources, targetIds, incoming, state, statePath)
         } finally {
             session.updateListener = null
             incoming.close()
@@ -209,13 +209,13 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         session: TdAccountSession,
         cfg: ForwarderConfig,
         sources: Map<Long, String>,
-        targetId: Long,
+        targetIds: List<Long>,
         initial: ForwarderState,
         statePath: File
     ): ForwarderState {
         var state = initial
         for ((chatId, ref) in sources) {
-            state = catchUpSource(session, cfg, chatId, ref, targetId, state, statePath)
+            state = catchUpSource(session, cfg, chatId, ref, targetIds, state, statePath)
         }
         saveState(statePath, state)
         return state
@@ -226,13 +226,13 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         cfg: ForwarderConfig,
         chatId: Long,
         ref: String,
-        targetId: Long,
+        targetIds: List<Long>,
         initial: ForwarderState,
         statePath: File
     ): ForwarderState {
         val lastSeen = initial.lastSeen[chatId.toString()]
         var state = initial
-        if (lastSeen != null) state = forwardNewHistory(session, cfg, chatId, targetId, state, statePath, lastSeen)
+        if (lastSeen != null) state = forwardNewHistory(session, cfg, chatId, targetIds, state, statePath, lastSeen)
         val catchUp = initialCatchUpMessages(session, cfg, chatId, state, lastSeen)
         state = catchUp.state
         val wanted = catchUp.messages
@@ -242,7 +242,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         } else {
             wanted
         }
-        if (messages.isNotEmpty()) state = processHistory(session, cfg, targetId, messages, state, statePath)
+        if (messages.isNotEmpty()) state = processHistory(session, cfg, targetIds, messages, state, statePath)
         if (wanted.isNotEmpty()) log("INFO", "Caught up $ref (${wanted.size} post(s) checked).")
         return state
     }
@@ -251,7 +251,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         session: TdAccountSession,
         cfg: ForwarderConfig,
         chatId: Long,
-        targetId: Long,
+        targetIds: List<Long>,
         initial: ForwarderState,
         statePath: File,
         lastSeen: Long
@@ -261,7 +261,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         while (true) {
             val batch = fetchHistory(session, chatId, minIdExclusive = cursor, maxCount = CATCH_UP_MAX)
             if (batch.isEmpty()) break
-            state = processHistory(session, cfg, targetId, batch, state, statePath)
+            state = processHistory(session, cfg, targetIds, batch, state, statePath)
             val newest = batch.last().id
             if (batch.size < CATCH_UP_MAX || newest <= cursor) break
             cursor = newest
@@ -294,14 +294,14 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
     private suspend fun processHistory(
         session: TdAccountSession,
         cfg: ForwarderConfig,
-        targetId: Long,
+        targetIds: List<Long>,
         messages: List<TdApi.Message>,
         state: ForwarderState,
         statePath: File
     ): ForwarderState = processUnits(
         session,
         cfg,
-        targetId,
+        targetIds,
         ForwardGrouping.group(messages, { it.id }, { it.mediaAlbumId }),
         state,
         statePath
@@ -341,7 +341,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         session: TdAccountSession,
         cfg: ForwarderConfig,
         sources: Map<Long, String>,
-        targetId: Long,
+        targetIds: List<Long>,
         incoming: Channel<TdApi.Message>,
         initial: ForwarderState,
         statePath: File
@@ -349,7 +349,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         var state = initial
         var lastRetryMs = System.currentTimeMillis()
         val albums = LinkedHashMap<Long, Pending>()
-        val loop = LiveLoopContext(session, cfg, sources, targetId, albums, statePath)
+        val loop = LiveLoopContext(session, cfg, sources, targetIds, albums, statePath)
         while (currentCoroutineContext().isActive) {
             if (AccountLocks.isYieldRequested(cfg.accountId)) {
                 log("INFO", "Account needed by another task; pausing the forwarder briefly.")
@@ -363,7 +363,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
             if (msg != null) state = handleLiveMessage(loop, state, msg, now)
             if (state.failed.isNotEmpty() && now - lastRetryMs >= RETRY_FAILED_EVERY_MS) {
                 lastRetryMs = now
-                state = retryFailed(session, cfg, targetId, state, statePath)
+                state = retryFailed(session, cfg, targetIds, state, statePath)
             }
             val units = takeReadyAlbums(albums, now)
             state = processReadyAlbums(loop, units, state)
@@ -384,7 +384,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
             bufferAlbumPart(loop.albums, message, now)
             return initial
         }
-        return processUnits(loop.session, loop.config, loop.targetId, listOf(listOf(message)), initial, loop.statePath)
+        return processUnits(loop.session, loop.config, loop.targetIds, listOf(listOf(message)), initial, loop.statePath)
     }
 
     private suspend fun processReadyAlbums(
@@ -394,7 +394,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
     ): ForwarderState = if (units.isEmpty()) state else processUnits(
         loop.session,
         loop.config,
-        loop.targetId,
+        loop.targetIds,
         units,
         state,
         loop.statePath
@@ -404,7 +404,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
     private suspend fun retryFailed(
         session: TdAccountSession,
         cfg: ForwarderConfig,
-        targetId: Long,
+        targetIds: List<Long>,
         initial: ForwarderState,
         statePath: File
     ): ForwarderState {
@@ -418,7 +418,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
             if (messages.isEmpty()) continue
             log("INFO", "Retrying ${messages.size} post(s) that failed earlier.")
             val units = ForwardGrouping.group(messages, { it.id }, { it.mediaAlbumId })
-            state = processUnits(session, cfg, targetId, units, state, statePath)
+            state = processUnits(session, cfg, targetIds, units, state, statePath)
         }
         saveState(statePath, state)
         return state
@@ -442,7 +442,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
     private suspend fun processUnits(
         session: TdAccountSession,
         cfg: ForwarderConfig,
-        targetId: Long,
+        targetIds: List<Long>,
         units: List<List<TdApi.Message>>,
         initial: ForwarderState,
         statePath: File
@@ -463,7 +463,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
                     log("INFO", "Dry run: would forward ${ids.size} message(s) starting at ${ids.first()}.")
                     true
                 }
-                else -> forward(session, cfg, targetId, chatId, ids)
+                else -> forward(session, cfg, targetIds, chatId, ids)
             }
             state = if (sent) state.markHandled(chatId, ids) else state.markFailed(chatId, ids)
             saveState(statePath, state)
@@ -472,7 +472,44 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         return state
     }
 
+    /** The primary target must exist; extra targets that cannot be found are skipped with a warning. */
+    private suspend fun resolveTargets(session: TdAccountSession, cfg: ForwarderConfig): List<Long> {
+        val refs = TargetList.merge(cfg.target, cfg.extraTargets)
+        val ids = LinkedHashSet<Long>()
+        for ((index, ref) in refs.withIndex()) {
+            val id = resolveChat(session, ref)
+            when {
+                id != null -> ids.add(id)
+                index == 0 -> throw FatalForwarderException("Could not find the target $ref")
+                else -> log("WARN", "Extra target not found, skipped: $ref")
+            }
+        }
+        return ids.toList()
+    }
+
+    /**
+     * Sends to every target. A post that reached at least one target counts as handled: retrying it
+     * later would duplicate it in the targets that already have it. It is retried only when no target got it.
+     */
     private suspend fun forward(
+        session: TdAccountSession,
+        cfg: ForwarderConfig,
+        targetIds: List<Long>,
+        chatId: Long,
+        ids: List<Long>
+    ): Boolean {
+        val results = ArrayList<Boolean>(targetIds.size)
+        for ((index, target) in targetIds.withIndex()) {
+            results += forwardTo(session, cfg, target, chatId, ids)
+            if (index < targetIds.size - 1 && cfg.forwardDelaySec > 0) delay(cfg.forwardDelaySec * 1000L)
+        }
+        if (results.any { it } && !results.all { it }) {
+            log("WARN", "Forwarded to ${results.count { it }} of ${results.size} targets; the rest are not retried to avoid duplicates.")
+        }
+        return results.any { it }
+    }
+
+    private suspend fun forwardTo(
         session: TdAccountSession,
         cfg: ForwarderConfig,
         targetId: Long,
@@ -489,7 +526,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
             }
             when (val res = session.sendRequest(req)) {
                 is TdApi.Messages -> {
-                    log("INFO", "Forwarded ${ids.size} message(s) from $chatId.")
+                    log("INFO", "Forwarded ${ids.size} message(s) from $chatId to $targetId.")
                     return true
                 }
                 is TdApi.Error -> {
@@ -498,7 +535,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
                         log("WARN", "Telegram asked to wait ${wait}s before forwarding.")
                         delay((wait + 1) * 1000L)
                     } else {
-                        log("ERROR", "Forward failed (${res.code}): ${res.message}")
+                        log("ERROR", "Forward to $targetId failed (${res.code}): ${res.message}")
                         // Permanent refusals (restricted channel, deleted post, ...) are not retried forever.
                         return res.code in 400..499 && res.code != 429
                     }

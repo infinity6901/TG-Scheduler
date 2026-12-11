@@ -130,6 +130,14 @@ fun BotsScreen(
     var deletingBot by remember { mutableStateOf<BotConfig?>(null) }
     var logBot by remember { mutableStateOf<BotConfig?>(null) }
     var settingsExpanded by remember { mutableStateOf(!batteryOk) }
+    val backupMessage by vm.backupMessage.collectAsState()
+    val pendingRestore by vm.pendingRestore.collectAsState()
+    val backupSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) vm.exportBackup(uri)
+    }
+    val restorePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.prepareRestore(uri)
+    }
 
     // Recompute uptime every second while this screen is visible.
     var uptimeTick by remember { mutableStateOf(0L) }
@@ -223,6 +231,22 @@ fun BotsScreen(
                         }
                         BatteryOptimizationRow()
                     }
+                    HorizontalDivider()
+                    Text("Backup", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { backupSaver.launch("tg-scheduler-bots.json") },
+                            enabled = bots.isNotEmpty()
+                        ) { Text("Back up bots") }
+                        OutlinedButton(onClick = { restorePicker.launch(arrayOf("application/json", "text/*", "*/*")) }) {
+                            Text("Restore")
+                        }
+                    }
+                    Text(
+                        "Backups include bot settings, Python scripts and helper files, but never tokens or secrets.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -252,6 +276,30 @@ fun BotsScreen(
         }
 
         item { Spacer(Modifier.height(72.dp)) }
+    }
+
+    pendingRestore?.let { plan ->
+        AlertDialog(
+            onDismissRequest = { vm.cancelRestore() },
+            title = { Text("Restore ${plan.bots.size} bot(s)?") },
+            text = {
+                Text(
+                    "${plan.added} new, ${plan.updatedIds.size} will be updated" +
+                        (if (plan.updatedIds.isNotEmpty()) " (running ones are stopped; their tokens and secrets are kept)" else "") +
+                        ". New bots start switched off and need their tokens entered."
+                )
+            },
+            confirmButton = { TextButton(onClick = { vm.applyRestore() }) { Text("Restore") } },
+            dismissButton = { TextButton(onClick = { vm.cancelRestore() }) { Text("Cancel") } }
+        )
+    }
+    backupMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { vm.clearBackupMessage() },
+            title = { Text("Backup") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { vm.clearBackupMessage() }) { Text("OK") } }
+        )
     }
 
     if (showEngineChoice) {

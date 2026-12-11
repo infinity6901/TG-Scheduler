@@ -23,7 +23,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.infinity.dailygroupmessenger.bot.data.BotBackup
+import com.infinity.dailygroupmessenger.bot.data.BotBackupEntry
+import com.infinity.dailygroupmessenger.bot.data.RestorePlan
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 
 /** Result of a live `getMe` token check. */
 data class TokenTestResult(val ok: Boolean, val message: String)
@@ -137,6 +142,110 @@ class BotsViewModel(application: Application) : AndroidViewModel(application) {
     fun clearTokenTest() {
         _tokenTest.value = null
     }
+
+    private val _backupMessage = MutableStateFlow<String?>(null)
+    val backupMessage: StateFlow<String?> = _backupMessage.asStateFlow()
+    private val _pendingRestore = MutableStateFlow<RestorePlan?>(null)
+    val pendingRestore: StateFlow<RestorePlan?> = _pendingRestore.asStateFlow()
+
+    fun clearBackupMessage() {
+        _backupMessage.value = null
+    }
+
+    fun cancelRestore() {
+        _pendingRestore.value = null
+    }
+
+    /** Writes every bot (config, script and helper modules; no secrets) to a SAF-picked file. */
+    fun exportBackup(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val entries = store.loadBots().map { bot ->
+                    BotBackupEntry(bot, script = readSource(store.scriptFile(bot.id)), helpers = readHelpers(bot.id))
+                }
+                val (raw, warnings) = BotBackup.create(entries, System.currentTimeMillis())
+                getApplication<Application>().contentResolver.openOutputStream(uri, "wt")
+                    ?.use { it.write(raw.toByteArray(Charsets.UTF_8)) }
+                    ?: error("Cannot write to the selected location")
+                entries.size to warnings
+            }
+            _backupMessage.value = result.fold(
+                { (count, warnings) -> "Backed up $count bot(s). Tokens and secrets are not included.${bulletList(warnings)}" },
+                { "Backup failed: ${TokenScrubber.scrub(it.message ?: it.javaClass.simpleName)}" }
+            )
+        }
+    }
+
+    /** Reads a backup file and stages a restore plan for the user to confirm. */
+    fun prepareRestore(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val raw = getApplication<Application>().contentResolver.openInputStream(uri)
+                    ?.use { readCapped(it, BotBackup.MAX_FILE_BYTES) }
+                    ?: error("Cannot open the selected file")
+                BotBackup.plan(store.loadBots(), BotBackup.parse(raw))
+            }.onSuccess { plan ->
+                if (plan.bots.isEmpty()) _backupMessage.value = "The backup contains no bots."
+                else _pendingRestore.value = plan
+            }.onFailure {
+                _backupMessage.value = "Restore failed: ${TokenScrubber.scrub(it.message ?: it.javaClass.simpleName)}"
+            }
+        }
+    }
+
+    fun applyRestore() {
+        val plan = _pendingRestore.value ?: return
+        _pendingRestore.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                plan.updatedIds.forEach { BotManager.stop(it) }
+                store.saveBots(plan.bots)
+                plan.scripts.forEach { (id, text) ->
+                    store.scriptFile(id).apply { parentFile?.mkdirs() }.writeText(text)
+                }
+                plan.helpers.forEach { (id, files) ->
+                    files.forEach { (name, text) -> File(store.extraDir(id), name).writeText(text) }
+                }
+            }
+            refresh()
+            _backupMessage.value = result.fold(
+                {
+                    "Restored: ${plan.added} added, ${plan.updatedIds.size} updated" +
+                        (if (plan.skipped > 0) ", ${plan.skipped} skipped" else "") +
+                        ". Restored bots are switched off until you enable them.${bulletList(plan.warnings)}"
+                },
+                { "Restore failed: ${TokenScrubber.scrub(it.message ?: it.javaClass.simpleName)}" }
+            )
+        }
+    }
+
+    private fun readSource(file: File): String? =
+        file.takeIf { it.isFile && it.length() <= BotBackup.MAX_SOURCE_CHARS * 4L }?.readText()
+
+    private fun readHelpers(botId: String): Map<String, String> =
+        store.extraDir(botId).listFiles { f -> f.isFile && f.name.endsWith(".py") }.orEmpty()
+            .sortedBy { it.name }
+            .take(BotBackup.MAX_HELPERS_PER_BOT)
+            .mapNotNull { f -> readSource(f)?.let { f.name to it } }
+            .toMap()
+
+    private fun readCapped(input: InputStream, max: Int): String {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            total += n
+            require(total <= max) { "Backup file is too large" }
+            out.write(buffer, 0, n)
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    private fun bulletList(lines: List<String>): String =
+        if (lines.isEmpty()) "" else "\n\n" + lines.take(8).joinToString("\n") { "• $it" } +
+            (if (lines.size > 8) "\n• …and ${lines.size - 8} more" else "")
 
     fun clearImportMessage() {
         _importMessage.value = null

@@ -222,12 +222,27 @@ internal fun ForwarderEditorFields(
         onValues = { onConfigChange(config.copy(skipWords = it)) },
         label = "Skip posts containing"
     )
+    ListTextField(
+        values = config.allowLinks,
+        onValues = { onConfigChange(config.copy(allowLinks = it)) },
+        label = "Allowed links (never skipped)",
+        hint = "Domains, @handles or paths: pixiv.net, @mychannel, t.me/mychannel. Links to the source channel itself are always allowed.",
+        splitOnSpaces = true
+    )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         IntField(config.forwardDelaySec, "Delay (s)", Modifier.weight(1f)) {
             onConfigChange(config.copy(forwardDelaySec = it.coerceIn(0, 600)))
         }
         IntField(config.backfillOnStart, "Backfill last N", Modifier.weight(1f)) {
             onConfigChange(config.copy(backfillOnStart = it.coerceIn(0, 500)))
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IntField(config.backfillDelaySec, "Backfill delay (s)", Modifier.weight(1f)) {
+            onConfigChange(config.copy(backfillDelaySec = it.coerceIn(0, 600)))
+        }
+        IntField(config.maxCaptionLen, "Max caption (0=off)", Modifier.weight(1f)) {
+            onConfigChange(config.copy(maxCaptionLen = it.coerceIn(0, 4096)))
         }
     }
 }

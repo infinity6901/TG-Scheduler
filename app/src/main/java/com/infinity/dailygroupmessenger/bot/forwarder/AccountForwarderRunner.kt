@@ -66,6 +66,12 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
 
     private class FatalForwarderException(message: String) : Exception(message)
 
+    /** Source chat id -> its username, so links back to the source channel are allowed. */
+    private var sourceInfo: Map<Long, FwdSource> = emptyMap()
+
+    /** True while catching up on past posts; those use the longer backfill delay. */
+    private var backfilling = false
+
     override suspend fun start(context: Context?, config: BotConfig, workDir: File, onLog: (String, String) -> Unit) {
         if (scope != null) return
         log = onLog
@@ -164,6 +170,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
             session.sendRequest(TdApi.LoadChats(TdApi.ChatListMain(), 200))
 
             val sources = resolveAll(session, cfg.sources)
+            sourceInfo = sources.mapValues { (chatId, ref) -> FwdSource(usernameOf(session, chatId, ref), chatId) }
             val targetIds = resolveTargets(session, cfg)
             if (sources.isEmpty()) throw FatalForwarderException("None of the source channels could be found (is the account a member?)")
             log("INFO", "Forwarding ${sources.size} source(s) as ${account.name}.")
@@ -172,7 +179,12 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
             )
 
             var state = loadState(statePath)
-            state = catchUp(session, cfg, sources, targetIds, state, statePath)
+            backfilling = true
+            try {
+                state = catchUp(session, cfg, sources, targetIds, state, statePath)
+            } finally {
+                backfilling = false
+            }
             eventLoop(session, cfg, sources, targetIds, incoming, state, statePath)
         } finally {
             session.updateListener = null
@@ -453,7 +465,9 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
             val chatId = unit.first().chatId
             val ids = unit.map { it.id }
             if (ids.all { state.isHandled(chatId, it) }) continue
-            val reason = ForwardFilter.skipReason(ForwardFilter.combine(unit.map { infoOf(it) }), cfg)
+            val reason = ForwardFilter.skipReason(
+                ForwardFilter.combine(unit.map { infoOf(it) }), cfg, sourceInfo[chatId] ?: FwdSource(chatId = chatId)
+            )
             val sent = when {
                 reason != null -> {
                     log("INFO", "Skipped post ${ids.first()}: $reason.")
@@ -467,7 +481,8 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
             }
             state = if (sent) state.markHandled(chatId, ids) else state.markFailed(chatId, ids)
             saveState(statePath, state)
-            if (reason == null && !cfg.dryRun && sent && cfg.forwardDelaySec > 0) delay(cfg.forwardDelaySec * 1000L)
+            val pauseSec = if (backfilling) cfg.backfillDelaySec else cfg.forwardDelaySec
+            if (reason == null && !cfg.dryRun && sent && pauseSec > 0) delay(pauseSec * 1000L)
         }
         return state
     }
@@ -535,7 +550,11 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
                         log("WARN", "Telegram asked to wait ${wait}s before forwarding.")
                         delay((wait + 1) * 1000L)
                     } else {
-                        log("ERROR", "Forward to $targetId failed (${res.code}): ${res.message}")
+                        if (res.message.contains("FORWARDS_RESTRICTED", ignoreCase = true)) {
+                            log("WARN", "Source $chatId has content protection on; forwarding from it is blocked.")
+                        } else {
+                            log("ERROR", "Forward to $targetId failed (${res.code}): ${res.message}")
+                        }
                         // Permanent refusals (restricted channel, deleted post, ...) are not retried forever.
                         return res.code in 400..499 && res.code != 429
                     }
@@ -556,25 +575,50 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
 
     private fun infoOf(m: TdApi.Message): FwdMessageInfo {
         val content = m.content
-        val kind: String
+        val hasMedia: Boolean
+        val isPhoto: Boolean
         val formatted: TdApi.FormattedText?
         when (content) {
-            is TdApi.MessagePhoto -> { kind = "photo"; formatted = content.caption }
-            is TdApi.MessageVideo -> { kind = "video"; formatted = content.caption }
-            is TdApi.MessageDocument -> { kind = "document"; formatted = content.caption }
-            is TdApi.MessageText -> { kind = "text"; formatted = content.text }
-            else -> { kind = "other"; formatted = null }
+            is TdApi.MessagePhoto -> { hasMedia = true; isPhoto = true; formatted = content.caption }
+            is TdApi.MessageVideo -> { hasMedia = true; isPhoto = false; formatted = content.caption }
+            is TdApi.MessageAnimation -> { hasMedia = true; isPhoto = false; formatted = content.caption }
+            is TdApi.MessageAudio -> { hasMedia = true; isPhoto = false; formatted = content.caption }
+            is TdApi.MessageDocument -> {
+                hasMedia = true
+                isPhoto = content.document.mimeType.startsWith("image/")
+                formatted = content.caption
+            }
+            is TdApi.MessageText -> { hasMedia = false; isPhoto = false; formatted = content.text }
+            else -> { hasMedia = false; isPhoto = false; formatted = null }
         }
-        val hasLink = formatted?.entities?.any {
-            it.type is TdApi.TextEntityTypeUrl || it.type is TdApi.TextEntityTypeTextUrl
-        } == true
+        val text = formatted?.text.orEmpty()
+        val hiddenLinks = formatted?.entities.orEmpty().mapNotNull { (it.type as? TdApi.TextEntityTypeTextUrl)?.url }
+        val buttons = (m.replyMarkup as? TdApi.ReplyMarkupInlineKeyboard)?.rows.orEmpty().flatMap { it.toList() }
         return FwdMessageInfo(
-            kind = kind,
-            text = formatted?.text.orEmpty(),
-            hasLink = hasLink,
-            hasButtons = m.replyMarkup is TdApi.ReplyMarkupInlineKeyboard,
+            hasMedia = hasMedia,
+            isPhoto = isPhoto,
+            text = text,
+            links = ForwardFilter.linksInText(text) + hiddenLinks,
+            buttonUrls = buttons.mapNotNull { buttonUrl(it.type) },
+            buttonLabels = buttons.map { it.text },
             isForward = m.forwardInfo != null
         )
+    }
+
+    private fun buttonUrl(type: TdApi.InlineKeyboardButtonType): String? = when (type) {
+        is TdApi.InlineKeyboardButtonTypeUrl -> type.url
+        is TdApi.InlineKeyboardButtonTypeLoginUrl -> type.url
+        else -> null
+    }
+
+    /** The public @username of a source channel, from the configured reference or, for ids, from TDLib. */
+    private suspend fun usernameOf(session: TdAccountSession, chatId: Long, ref: String): String {
+        val typed = ref.trim().replace(TME_PREFIX, "").removePrefix("@").trim('/')
+        if (typed.isNotEmpty() && typed.toLongOrNull() == null) return typed
+        val chat = session.sendRequest(TdApi.GetChat(chatId)) as? TdApi.Chat ?: return ""
+        val type = chat.type as? TdApi.ChatTypeSupergroup ?: return ""
+        val group = session.sendRequest(TdApi.GetSupergroup(type.supergroupId)) as? TdApi.Supergroup ?: return ""
+        return group.usernames?.activeUsernames?.firstOrNull().orEmpty()
     }
 
     // ---- state ----------------------------------------------------------------------------------

@@ -32,7 +32,11 @@ data class ForwarderConfig(
     /** On every start, also forward the latest N posts of each source (already handled ones are skipped). */
     val backfillOnStart: Int = 0,
     /** Log what would be forwarded without forwarding anything. */
-    val dryRun: Boolean = false
+    val dryRun: Boolean = false,
+    /** Channel whose pending join requests can be approved from the forwarder tools; the account must be an admin there. */
+    val joinsChannel: String = "",
+    /** Pause between approvals, seconds; slow on purpose so a big backlog does not look like a raid. */
+    val joinsDelaySec: Int = 2
 )
 
 /** What the filter needs to know about a post; keeps the rules independent of TDLib classes. */

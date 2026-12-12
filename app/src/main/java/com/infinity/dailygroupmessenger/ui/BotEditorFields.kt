@@ -245,6 +245,17 @@ internal fun ForwarderEditorFields(
             onConfigChange(config.copy(maxCaptionLen = it.coerceIn(0, 4096)))
         }
     }
+    OutlinedTextField(
+        value = config.joinsChannel,
+        onValueChange = { onConfigChange(config.copy(joinsChannel = it.trim())) },
+        label = { Text("Join requests channel (optional)") },
+        supportingText = { Text("Your account must be an admin there. Approve the backlog from the bot's Tools.") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth()
+    )
+    IntField(config.joinsDelaySec, "Seconds between approvals") {
+        onConfigChange(config.copy(joinsDelaySec = it.coerceIn(1, 600)))
+    }
 }
 
 @Composable

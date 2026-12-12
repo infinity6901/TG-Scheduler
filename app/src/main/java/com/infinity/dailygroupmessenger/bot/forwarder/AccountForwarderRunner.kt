@@ -77,6 +77,11 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
     @Volatile private var cancelJob = false
     @Volatile private var currentJob: String? = null
     @Volatile private var sourceDescs: List<SourceDesc> = emptyList()
+    @Volatile private var liveSession: TdAccountSession? = null
+    @Volatile private var liveCfg: ForwarderConfig? = null
+    @Volatile private var joinsJob: Job? = null
+    @Volatile private var joinsStop = false
+    @Volatile private var joinsInfo = ""
     private val cSent = java.util.concurrent.atomic.AtomicInteger(0)
     private val cSkipped = java.util.concurrent.atomic.AtomicInteger(0)
     private val cFailed = java.util.concurrent.atomic.AtomicInteger(0)
@@ -195,6 +200,8 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
             val targetIds = resolveTargets(session, cfg)
             if (sources.isEmpty()) throw FatalForwarderException("None of the source channels could be found (is the account a member?)")
             log("INFO", "Forwarding ${sources.size} source(s) as ${account.name}.")
+            liveSession = session
+            liveCfg = cfg
             _status.value = BotRunState(
                 botId = botId, status = BotStatus.RUNNING, startedAtEpochMs = System.currentTimeMillis()
             )
@@ -208,6 +215,8 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
             }
             eventLoop(session, cfg, sources, targetIds, incoming, state, statePath)
         } finally {
+            liveSession = null
+            liveCfg = null
             session.updateListener = null
             incoming.close()
             withContext(NonCancellable) { runCatching { session.close() } }
@@ -712,10 +721,94 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         lines += "Sources: " + sourceDescs.joinToString(", ") { it.title.ifBlank { it.username } }.ifBlank { "(not connected)" }
         lines += if (paused) "Paused" else "Running"
         currentJob?.let { lines += "Backfill: $it" }
+        if (joinsInfo.isNotEmpty()) lines += "Join approval: $joinsInfo"
         if (queuedTasks.get() > 0) lines += "Queued jobs: ${queuedTasks.get()}"
         lines += "Forwarded ${cSent.get()}, skipped ${cSkipped.get()}, failed ${cFailed.get()} since start"
         return lines.joinToString("\n")
     }
+
+    // ---- join requests ----------------------------------------------------------------------------
+
+    private class TdJoinApi(private val session: TdAccountSession, private val chatId: Long) : JoinRequestApi {
+        var lastError: String = ""
+
+        override suspend fun total(): Int? {
+            val res = session.sendRequest(TdApi.GetChatJoinRequests(chatId, "", "", null, 1))
+            if (res is TdApi.Error) lastError = res.message
+            return (res as? TdApi.ChatJoinRequests)?.totalCount
+        }
+
+        override suspend fun nextPage(limit: Int): List<Long> =
+            (session.sendRequest(TdApi.GetChatJoinRequests(chatId, "", "", null, limit)) as? TdApi.ChatJoinRequests)
+                ?.requests?.map { it.userId }.orEmpty()
+
+        override suspend fun approve(userId: Long): ApproveOutcome =
+            when (val res = session.sendRequest(TdApi.ProcessChatJoinRequest(chatId, userId, true))) {
+                is TdApi.Ok -> ApproveOutcome.Approved
+                is TdApi.Error ->
+                    if (res.code == 429) {
+                        val wait = Regex("(\\d+)").find(res.message.substringAfter("retry after", res.message))?.value?.toIntOrNull()
+                        ApproveOutcome.RetryAfter(wait ?: 5)
+                    } else {
+                        ApproveOutcome.Failed(res.message)
+                    }
+                else -> ApproveOutcome.Failed("unexpected response")
+            }
+    }
+
+    private suspend fun joinsApi(): Pair<TdJoinApi, String>? {
+        val session = liveSession ?: return null
+        val ref = liveCfg?.joinsChannel.orEmpty().trim()
+        if (ref.isEmpty()) return null
+        val chatId = resolveChat(session, ref) ?: return null
+        return TdJoinApi(session, chatId) to ref
+    }
+
+    override suspend fun joinsCount(): String {
+        if (liveSession == null) return "The forwarder is not connected yet."
+        if (liveCfg?.joinsChannel.isNullOrBlank()) return "Set the join requests channel in the bot settings first."
+        val (api, ref) = joinsApi() ?: return "Could not find the join requests channel."
+        val total = api.total() ?: return "Could not read the join requests (${api.lastError.ifBlank { "is the account an admin with the invite-users right?" }})."
+        return "$total pending join request(s) in $ref."
+    }
+
+    override fun approveJoins(amount: Int): String {
+        val s = scope ?: return "The forwarder is not running."
+        if (joinsJob?.isActive == true) return "Join approval is already running; stop it first."
+        val delaySec = (liveCfg?.joinsDelaySec ?: 2).coerceAtLeast(1)
+        joinsStop = false
+        joinsInfo = "starting"
+        joinsJob = s.launch {
+            try {
+                val (api, ref) = joinsApi() ?: run {
+                    log("WARN", "Join approval: set a join requests channel and make sure the account is an admin there.")
+                    return@launch
+                }
+                log("INFO", "Approving join requests in $ref, one every ${delaySec}s.")
+                val result = JoinApprover(api, delaySec * 1000L, log = log).run(
+                    limit = amount,
+                    shouldStop = { joinsStop || AccountLocks.isYieldRequested(liveCfg?.accountId.orEmpty()) },
+                    onProgress = { done, wanted ->
+                        joinsInfo = "$done of $wanted approved"
+                        log("INFO", "Approved $done of $wanted join requests…")
+                    }
+                )
+                val head = if (result.stopped) "Join approval stopped" else "Join approval finished"
+                log("INFO", "$head: approved ${result.approved} of ${result.wanted}, failed ${result.failed}.")
+            } finally {
+                joinsInfo = ""
+            }
+        }
+        return if (amount <= 0) "Approving every pending join request." else "Approving up to $amount join request(s)."
+    }
+
+    override fun stopJoins(): String =
+        if (joinsJob?.isActive == true) {
+            joinsStop = true
+            "Stopping join approval after the current request."
+        } else {
+            "No join approval is running."
+        }
 
     private suspend fun titleOf(session: TdAccountSession, chatId: Long, ref: String): String =
         (session.sendRequest(TdApi.GetChat(chatId)) as? TdApi.Chat)?.title ?: ref

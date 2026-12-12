@@ -89,6 +89,34 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
 
     private class FatalForwarderException(message: String) : Exception(message)
 
+    private var baseConfig = ForwarderConfig()
+    private var settingsPath: File? = null
+
+    /** Settings changed from chat, on top of [baseConfig]. */
+    @Volatile private var overrides: Map<String, String> = emptyMap()
+    @Volatile private var restartRequested = false
+
+    private fun effectiveConfig(): ForwarderConfig = ForwarderSettings.effective(baseConfig, overrides)
+
+    private val overridesSerializer =
+        kotlinx.serialization.builtins.MapSerializer(
+            kotlinx.serialization.builtins.serializer<String>(),
+            kotlinx.serialization.builtins.serializer<String>()
+        )
+
+    private fun loadOverrides(file: File): Map<String, String> =
+        runCatching { json.decodeFromString(overridesSerializer, file.readText()) }.getOrDefault(emptyMap())
+            .filterKeys { it in ForwarderSettings.KEYS && it != "dry_run" }
+
+    /** `dry_run` is deliberately not saved: a restart always goes back to real forwarding. */
+    private fun saveOverrides() {
+        val file = settingsPath ?: return
+        runCatching {
+            val toSave = overrides.filterKeys { it != "dry_run" }
+            if (toSave.isEmpty()) file.delete() else file.writeText(json.encodeToString(overridesSerializer, toSave))
+        }
+    }
+
     /** Source chat id -> its username, so links back to the source channel are allowed. */
     private var sourceInfo: Map<Long, FwdSource> = emptyMap()
 
@@ -105,6 +133,10 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         require(cfg.sources.isNotEmpty()) { "Add at least one source channel" }
         require(cfg.target.isNotBlank()) { "Set the target (e.g. your queue poster bot)" }
 
+        baseConfig = cfg
+        settingsPath = File(workDir, "forwarder_settings.json").also { it.parentFile?.mkdirs() }
+        overrides = settingsPath?.takeIf { it.exists() }?.let(::loadOverrides).orEmpty()
+        restartRequested = false
         stopping = false
         _status.value = BotRunState(botId = botId, status = BotStatus.STARTING)
         val s = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -165,7 +197,8 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         if (!stopping) onTerminated?.invoke()
     }
 
-    private suspend fun runSession(ctx: Context, cfg: ForwarderConfig, statePath: File) {
+    private suspend fun runSession(ctx: Context, baseCfg: ForwarderConfig, statePath: File) {
+        val cfg = ForwarderSettings.effective(baseCfg, overrides)
         val store = ConfigStore(ctx)
         val appCfg = store.loadConfig()
         val account = appCfg.accounts.firstOrNull { it.id == cfg.accountId }
@@ -391,8 +424,15 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         var state = initial
         var lastRetryMs = System.currentTimeMillis()
         val albums = LinkedHashMap<Long, Pending>()
-        val loop = LiveLoopContext(session, cfg, sources, targetIds, albums, statePath, incoming)
+        var loop = LiveLoopContext(session, cfg, sources, targetIds, albums, statePath, incoming)
         while (currentCoroutineContext().isActive) {
+            loop = loop.copy(config = effectiveConfig())
+            if (restartRequested) {
+                restartRequested = false
+                log("INFO", "Restarting the forwarder to apply the changed sources/target.")
+                _status.value = _status.value.copy(status = BotStatus.RECONNECTING, lastError = null)
+                return
+            }
             if (AccountLocks.isYieldRequested(cfg.accountId)) {
                 log("INFO", "Account needed by another task; pausing the forwarder briefly.")
                 _status.value = _status.value.copy(status = BotStatus.RECONNECTING)
@@ -415,7 +455,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
             if (msg != null) state = handleLiveMessage(loop, state, msg, now)
             if (state.failed.isNotEmpty() && now - lastRetryMs >= RETRY_FAILED_EVERY_MS) {
                 lastRetryMs = now
-                state = retryFailed(session, cfg, targetIds, state, statePath)
+                state = retryFailed(session, loop.config, targetIds, state, statePath)
             }
             val units = takeReadyAlbums(albums, now)
             state = processReadyAlbums(loop, units, state)
@@ -590,7 +630,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         return state
     }
 
-    private suspend fun stopJob(): Boolean = cancelJob || !currentCoroutineContext().isActive
+    private suspend fun stopJob(): Boolean = cancelJob || restartRequested || !currentCoroutineContext().isActive
 
     private suspend fun backfillSource(
         loop: LiveLoopContext,
@@ -725,6 +765,114 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         if (queuedTasks.get() > 0) lines += "Queued jobs: ${queuedTasks.get()}"
         lines += "Forwarded ${cSent.get()}, skipped ${cSkipped.get()}, failed ${cFailed.get()} since start"
         return lines.joinToString("\n")
+    }
+
+    // ---- chat commands ------------------------------------------------------------------------------
+
+    private fun h(text: String): String = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    override suspend fun execute(command: FwdCommand, posterUsername: String): String = when (command) {
+        FwdCommand.Status -> statusHtml()
+        FwdCommand.Pause -> h(setPaused(true))
+        FwdCommand.Resume -> h(setPaused(false))
+        FwdCommand.Cancel -> h(cancelBackfill())
+        FwdCommand.Restart -> {
+            restartRequested = true
+            "🔄 Restarting the forwarder."
+        }
+        is FwdCommand.Reset -> h(resetProgress(command.source))
+        is FwdCommand.Backfill -> h(submitBackfill(command.request))
+        is FwdCommand.SetSetting -> setSettingReply(command.key, command.value)
+        is FwdCommand.Sources -> sourcesReply(command)
+        is FwdCommand.Target -> targetReply(command.ref, posterUsername)
+        is FwdCommand.Joins -> h(
+            when (command.action) {
+                "count" -> joinsCount()
+                "approve" -> approveJoins(command.amount)
+                else -> stopJoins()
+            }
+        )
+        is FwdCommand.Invalid -> h(command.message)
+    }
+
+    private fun statusHtml(): String {
+        val eff = effectiveConfig()
+        val sb = StringBuilder("🔁 <b>Channel Forwarder</b>\n")
+        statusText().lines().forEach { sb.append("• ").append(h(it)).append('\n') }
+        sb.append("\n<b>Settings</b> (✎ = changed from chat)\n")
+        for (key in ForwarderSettings.KEYS) {
+            val mark = if (key in overrides) " ✎" else ""
+            sb.append("• <code>").append(key).append("</code>: ").append(h(ForwarderSettings.display(eff, key))).append(mark).append('\n')
+        }
+        return sb.toString().trimEnd()
+    }
+
+    private suspend fun setSettingReply(rawKey: String?, value: String): String {
+        if (rawKey == null) {
+            return "<b>Settings</b>\n" + ForwarderSettings.KEYS.joinToString("\n") { "• <code>$it</code>" } +
+                "\n\n<code>/fwd set key value</code> · <code>/fwd set key reset</code> restores the saved value."
+        }
+        if (rawKey !in ForwarderSettings.KEYS) return "Unknown setting <code>${h(rawKey)}</code>. Send <code>/fwd set</code> for the list."
+        if (value.isBlank()) {
+            return "<code>$rawKey</code> = ${h(ForwarderSettings.display(effectiveConfig(), rawKey))}"
+        }
+        if (value.trim().lowercase() in setOf("reset", "default")) {
+            overrides = overrides - rawKey
+            saveOverrides()
+            if (rawKey in ForwarderSettings.RESTART_KEYS) restartRequested = true
+            return "↩️ <code>$rawKey</code> is back to ${h(ForwarderSettings.display(effectiveConfig(), rawKey))}."
+        }
+        return when (val parsed = ForwarderSettings.parse(rawKey, value, effectiveConfig())) {
+            is ForwarderSettings.Parsed.Error -> "⚠️ <code>$rawKey</code>: ${h(parsed.message)}. Nothing changed."
+            is ForwarderSettings.Parsed.Ok -> applySetting(rawKey, parsed.value)
+        }
+    }
+
+    /** Checks channel names against Telegram first (a wrong name changes nothing), then saves and applies. */
+    private suspend fun applySetting(key: String, canonical: String): String {
+        if (key == "sources" || key == "target" || key == "extra_targets") {
+            val session = liveSession ?: return "⚠️ The forwarder is not connected yet, so channel names cannot be checked. Nothing changed."
+            val refs = if (key == "target") listOf(canonical) else canonical.split(',').filter { it.isNotBlank() }
+            val missing = refs.filter { resolveChat(session, it) == null }
+            if (missing.isNotEmpty()) {
+                return "⚠️ Could not find ${h(missing.joinToString(", "))} (is the account a member?). Nothing changed."
+            }
+        }
+        overrides = overrides + (key to canonical)
+        saveOverrides()
+        if (key in ForwarderSettings.RESTART_KEYS) restartRequested = true
+        val shown = h(ForwarderSettings.display(effectiveConfig(), key))
+        return "✅ <code>$key</code> = $shown" + if (key in ForwarderSettings.RESTART_KEYS) "\nRestarting to apply it." else ""
+    }
+
+    private suspend fun sourcesReply(cmd: FwdCommand.Sources): String {
+        val current = effectiveConfig().sources
+        if (cmd.action == "list") {
+            val named = sourceDescs.map { it.title.ifBlank { it.username } }
+            val lost = current.size - sourceDescs.size
+            return "<b>Sources</b>\n" + current.joinToString("\n") { "• ${h(it)}" } +
+                (if (named.isNotEmpty()) "\n\nConnected: ${h(named.joinToString(", "))}" else "") +
+                (if (lost > 0) "\n⚠️ $lost could not be found (is the account a member?)." else "")
+        }
+        val updated = when (cmd.action) {
+            "add" -> current + cmd.refs.filter { r -> current.none { it.equals(r, true) } }
+            "remove" -> current.filter { c -> cmd.refs.none { it.equals(c, true) } }
+            else -> cmd.refs
+        }.distinct()
+        if (updated.isEmpty()) return "⚠️ At least one source is needed. Nothing changed."
+        if (updated == current) return "Sources unchanged."
+        return applySetting("sources", updated.joinToString(","))
+    }
+
+    private suspend fun targetReply(ref: String, posterUsername: String): String {
+        if (ref.isBlank()) return "Target: ${h(effectiveConfig().target.ifBlank { "(none)" })}"
+        val wanted = if (ref.equals("here", true)) {
+            if (posterUsername.isBlank()) return "⚠️ This bot has no @username, so <code>here</code> cannot be used."
+            "@" + posterUsername.removePrefix("@")
+        } else {
+            ref
+        }
+        return applySetting("target", wanted)
     }
 
     // ---- join requests ----------------------------------------------------------------------------

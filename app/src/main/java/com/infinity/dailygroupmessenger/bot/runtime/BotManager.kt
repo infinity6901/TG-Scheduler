@@ -4,6 +4,8 @@ import android.content.Context
 import com.infinity.dailygroupmessenger.bot.data.BotStore
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
 import com.infinity.dailygroupmessenger.bot.forwarder.AccountForwarderRunner
+import com.infinity.dailygroupmessenger.bot.forwarder.ForwarderBridge
+import com.infinity.dailygroupmessenger.bot.forwarder.ForwarderCommands
 import com.infinity.dailygroupmessenger.bot.forwarder.ForwarderControl
 import com.infinity.dailygroupmessenger.service.BotAlerts
 import com.infinity.dailygroupmessenger.bot.model.BotEngineType
@@ -68,6 +70,15 @@ object BotManager {
 
     /** Control surface of a running channel forwarder, or null when that bot is not running one. */
     fun forwarderControl(botId: String): ForwarderControl? = runners[botId] as? ForwarderControl
+
+    /**
+     * Lets a queue poster's admin DM drive a running channel forwarder (`/fwd`, `/backfill`). With several
+     * forwarders running, the first one answers.
+     */
+    val forwarderBridge: ForwarderBridge = ForwarderBridge { text, posterUsername ->
+        runners.values.filterIsInstance<ForwarderControl>().firstOrNull()
+            ?.execute(ForwarderCommands.parse(text), posterUsername)
+    }
 
     /** Persisted log text (current + rotated file) for export; empty until the bot ran at least once. */
     fun logFileText(botId: String): String = logBuffer.file?.read(botId).orEmpty()

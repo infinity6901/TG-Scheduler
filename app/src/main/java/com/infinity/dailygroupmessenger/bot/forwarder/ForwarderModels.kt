@@ -17,10 +17,16 @@ data class ForwarderConfig(
     val skipLinks: Boolean = false,
     val skipButtons: Boolean = false,
     val skipWords: List<String> = emptyList(),
+    /** Skip posts whose caption is longer than this many characters; 0 = no limit. */
+    val maxCaptionLen: Int = 0,
+    /** Domains, `@handles` or paths (e.g. `pixiv.net`, `t.me/mychannel`) that are never treated as promo links. */
+    val allowLinks: List<String> = emptyList(),
     /** Send a copy without the "Forwarded from" header. */
     val dropAuthor: Boolean = true,
-    /** Pause between forwarded posts, seconds. */
+    /** Pause between live forwarded posts, seconds. */
     val forwardDelaySec: Int = 2,
+    /** Pause between forwards while catching up on past posts; kept longer so big histories stay flood-safe. */
+    val backfillDelaySec: Int = 4,
     /** On every start, also forward the latest N posts of each source (already handled ones are skipped). */
     val backfillOnStart: Int = 0,
     /** Log what would be forwarded without forwarding anything. */
@@ -29,42 +35,108 @@ data class ForwarderConfig(
 
 /** What the filter needs to know about a post; keeps the rules independent of TDLib classes. */
 data class FwdMessageInfo(
-    /** photo, video, document, text or other. */
-    val kind: String,
+    val hasMedia: Boolean,
+    /** A photo, or a document whose type is an image. */
+    val isPhoto: Boolean,
     val text: String,
-    val hasLink: Boolean,
-    val hasButtons: Boolean,
-    val isForward: Boolean
+    /** Every URL, `@mention` and hidden text-link target found in the text. */
+    val links: List<String> = emptyList(),
+    /** Targets of inline URL buttons. */
+    val buttonUrls: List<String> = emptyList(),
+    val buttonLabels: List<String> = emptyList(),
+    val isForward: Boolean = false
 )
+
+/** The source channel a post came from, so links back to it are never treated as promotion. */
+data class FwdSource(val username: String = "", val chatId: Long = 0L)
 
 object ForwardFilter {
 
     /** Returns why a post must be skipped, or null when it should be forwarded. */
-    fun skipReason(info: FwdMessageInfo, cfg: ForwarderConfig): String? {
-        val isMedia = info.kind == "photo" || info.kind == "video" || info.kind == "document"
-        val reason: String? = when {
-            cfg.photosOnly && info.kind != "photo" -> "not a photo"
-            cfg.mediaOnly && !isMedia -> "not media"
+    fun skipReason(info: FwdMessageInfo, cfg: ForwarderConfig, source: FwdSource = FwdSource()): String? {
+        val simple: String? = when {
+            cfg.photosOnly && !info.isPhoto -> "not a photo"
+            cfg.mediaOnly && !info.hasMedia -> "not media"
             cfg.skipForwards && info.isForward -> "forwarded post"
-            cfg.skipLinks && info.hasLink -> "contains a link"
-            cfg.skipButtons && info.hasButtons -> "has buttons"
+            cfg.maxCaptionLen > 0 && info.text.length > cfg.maxCaptionLen ->
+                "caption too long (${info.text.length}>${cfg.maxCaptionLen})"
             else -> null
         }
-        if (reason != null) return reason
-        val haystack = info.text.lowercase()
+        return simple ?: skipWordReason(info, cfg) ?: linkReason(info, cfg, source)
+    }
+
+    private fun skipWordReason(info: FwdMessageInfo, cfg: ForwarderConfig): String? {
+        val haystack = (info.text + " " + info.buttonLabels.joinToString(" ")).lowercase()
         val hit = cfg.skipWords.map { it.trim() }.filter { it.isNotEmpty() }
             .firstOrNull { haystack.contains(it.lowercase()) }
         return if (hit != null) "skip word \"$hit\"" else null
     }
 
-    /** A grouped album is judged by its media kind of the first item and the combined captions. */
+    private fun linkReason(info: FwdMessageInfo, cfg: ForwarderConfig, source: FwdSource): String? {
+        if (cfg.skipButtons) {
+            info.buttonUrls.firstOrNull { !isAllowedLink(it, source, cfg.allowLinks) }
+                ?.let { return "inline button link (${it.take(40)})" }
+        }
+        if (cfg.skipLinks) {
+            info.links.firstOrNull { !isAllowedLink(it, source, cfg.allowLinks) }
+                ?.let { return "external link (${it.take(40)})" }
+        }
+        return null
+    }
+
+    /** A grouped album is judged on all of its messages at once. */
     fun combine(items: List<FwdMessageInfo>): FwdMessageInfo = FwdMessageInfo(
-        kind = items.firstOrNull()?.kind ?: "other",
-        text = items.joinToString("\n") { it.text }.trim(),
-        hasLink = items.any { it.hasLink },
-        hasButtons = items.any { it.hasButtons },
+        hasMedia = items.any { it.hasMedia },
+        isPhoto = items.any { it.isPhoto },
+        text = items.joinToString(" ") { it.text.trim() }.trim(),
+        links = items.flatMap { it.links },
+        buttonUrls = items.flatMap { it.buttonUrls },
+        buttonLabels = items.flatMap { it.buttonLabels },
         isForward = items.any { it.isForward }
     )
+
+    private val URL_RE = Regex("""(?:https?://|t\.me/|telegram\.me/)[^\s<>"']+""", RegexOption.IGNORE_CASE)
+    private val MENTION_RE = Regex("""(?<![\w.])@([a-zA-Z0-9_]{4,})""")
+
+    /** URLs and `@mentions` written in the text itself; hidden link targets are added by the caller. */
+    fun linksInText(text: String): List<String> =
+        URL_RE.findAll(text).map { it.value }.toList() +
+            MENTION_RE.findAll(text).map { "@" + it.groupValues[1] }.toList()
+
+    /** `-1001234567890` and `1234567890` both become `1234567890`. */
+    fun bareChannelId(chatId: Long): Long =
+        if (chatId <= -1_000_000_000_000L) -chatId - 1_000_000_000_000L else kotlin.math.abs(chatId)
+
+    private fun hostOf(urlOrHost: String): String {
+        val raw = urlOrHost.trim().lowercase().removePrefix("https://").removePrefix("http://")
+        return raw.substringBefore('/').substringBefore('?').substringBefore('#')
+            .substringAfter('@').substringBefore(':').trim('.')
+    }
+
+    /** True for links to the source channel itself and for anything on the allow list. */
+    fun isAllowedLink(urlOrHandle: String, source: FwdSource, allowLinks: List<String>): Boolean {
+        val low = urlOrHandle.trim().lowercase()
+        if (low.isEmpty() || isSelfLink(low, source)) return true
+        val host = if (low.startsWith("@")) "" else hostOf(low)
+        return allowLinks.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.any { p ->
+            when {
+                p.startsWith("@") -> low == p
+                "/" in p -> low.contains(p)
+                host.isNotEmpty() && (host == p || host.endsWith(".$p")) -> true
+                else -> low == "@$p"
+            }
+        }
+    }
+
+    private fun isSelfLink(low: String, source: FwdSource): Boolean {
+        val u = source.username.lowercase().removePrefix("@")
+        if (u.isNotEmpty()) {
+            if (low == "@$u" || low == u) return true
+            if ("t.me/$u" in low || "t.me/boost/$u" in low) return true
+        }
+        val bare = if (source.chatId != 0L) bareChannelId(source.chatId).toString() else ""
+        return bare.isNotEmpty() && ("t.me/c/$bare" in low || "t.me/boost?c=$bare" in low)
+    }
 }
 
 /** Progress that survives restarts: newest message seen per source and which ids were already handled. */

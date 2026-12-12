@@ -16,4 +16,13 @@ interface ForwarderControl {
 
     /** Plain-text status: sources, pause state, running job, counters. */
     fun statusText(): String
+
+    /** How many join requests are waiting in the configured channel. */
+    suspend fun joinsCount(): String
+
+    /** Approves [amount] pending join requests (0 = all) in the background. */
+    fun approveJoins(amount: Int): String
+
+    /** Stops the running approval after the current request. */
+    fun stopJoins(): String
 }

@@ -147,10 +147,34 @@ data class ForwarderState(
     val lastSeen: Map<String, Long> = emptyMap(),
     val handled: Map<String, List<Long>> = emptyMap(),
     /** Posts whose forward failed for a transient reason; retried later instead of being skipped for good. */
-    val failed: Map<String, List<Long>> = emptyMap()
+    val failed: Map<String, List<Long>> = emptyMap(),
+    /** Message-id ranges `[lo, hi]` per source that any run (live, last N, date window, full history) already handled. */
+    val ranges: Map<String, List<List<Long>>> = emptyMap()
 ) {
     fun isHandled(chatId: Long, messageId: Long): Boolean =
-        handled[chatId.toString()]?.contains(messageId) == true
+        handled[chatId.toString()]?.contains(messageId) == true || isCovered(chatId, messageId)
+
+    /** True when a finished run already handled [messageId] of the source. */
+    fun isCovered(chatId: Long, messageId: Long): Boolean =
+        ranges[chatId.toString()]?.any { it.size == 2 && messageId >= it[0] && messageId <= it[1] } == true
+
+    /** Marks ids [lo]..[hi] of a source as handled; neighbouring and overlapping ranges are merged. */
+    fun withCovered(chatId: Long, lo: Long, hi: Long): ForwarderState {
+        if (hi < lo || hi <= 0L) return this
+        val key = chatId.toString()
+        val merged = DoneRanges.merge((ranges[key] ?: emptyList()) + listOf(listOf(maxOf(1L, lo), hi)))
+        return copy(ranges = ranges + (key to merged))
+    }
+
+    /** Forgets every done range, newest-seen marker and handled id of the given sources. */
+    fun withoutProgress(chatIds: Collection<Long>): ForwarderState {
+        val keys = chatIds.map { it.toString() }.toSet()
+        return copy(
+            ranges = ranges - keys,
+            handled = handled - keys,
+            failed = failed - keys
+        )
+    }
 
     fun markHandled(chatId: Long, messageIds: List<Long>): ForwarderState {
         val key = chatId.toString()
@@ -195,6 +219,22 @@ object ForwardGrouping {
             } else {
                 out.add(mutableListOf(item))
                 currentAlbum = album
+            }
+        }
+        return out
+    }
+}
+
+object DoneRanges {
+    /** Sorts ranges and joins those that overlap or touch. */
+    fun merge(ranges: List<List<Long>>): List<List<Long>> {
+        val out = ArrayList<MutableList<Long>>()
+        for (r in ranges.filter { it.size == 2 && it[0] <= it[1] }.sortedBy { it[0] }) {
+            val last = out.lastOrNull()
+            if (last != null && r[0] <= last[1] + 1) {
+                last[1] = maxOf(last[1], r[1])
+            } else {
+                out.add(mutableListOf(r[0], r[1]))
             }
         }
         return out

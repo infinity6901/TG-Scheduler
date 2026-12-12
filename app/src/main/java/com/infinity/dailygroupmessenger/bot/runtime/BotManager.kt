@@ -4,6 +4,7 @@ import android.content.Context
 import com.infinity.dailygroupmessenger.bot.data.BotStore
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
 import com.infinity.dailygroupmessenger.bot.forwarder.AccountForwarderRunner
+import com.infinity.dailygroupmessenger.bot.forwarder.ForwarderControl
 import com.infinity.dailygroupmessenger.service.BotAlerts
 import com.infinity.dailygroupmessenger.bot.model.BotEngineType
 import com.infinity.dailygroupmessenger.bot.model.BotLogLine
@@ -64,6 +65,9 @@ object BotManager {
     private val logBuffer = BotLogBuffer()
 
     fun logsFor(botId: String): StateFlow<List<BotLogLine>> = logBuffer.stream(botId)
+
+    /** Control surface of a running channel forwarder, or null when that bot is not running one. */
+    fun forwarderControl(botId: String): ForwarderControl? = runners[botId] as? ForwarderControl
 
     /** Persisted log text (current + rotated file) for export; empty until the bot ran at least once. */
     fun logFileText(botId: String): String = logBuffer.file?.read(botId).orEmpty()

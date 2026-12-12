@@ -35,7 +35,7 @@ import java.io.File
  * client at a time, so this runner holds the account lock while it runs and steps aside (closing its
  * client) whenever a login, logout or scheduled send asks for the account via [AccountLocks.requestYield].
  */
-class AccountForwarderRunner(override val botId: String) : BotRunner {
+class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderControl {
 
     override var onTerminated: (() -> Unit)? = null
 
@@ -61,8 +61,26 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         val sources: Map<Long, String>,
         val targetIds: List<Long>,
         val albums: MutableMap<Long, Pending>,
-        val statePath: File
+        val statePath: File,
+        val incoming: Channel<TdApi.Message>
     )
+
+    private sealed class Task {
+        data class Backfill(val request: BackfillRequest) : Task()
+        data class Reset(val chatIds: List<Long>) : Task()
+    }
+
+    private val tasks = Channel<Task>(Channel.UNLIMITED)
+    private val queuedTasks = java.util.concurrent.atomic.AtomicInteger(0)
+
+    @Volatile private var paused = false
+    @Volatile private var cancelJob = false
+    @Volatile private var currentJob: String? = null
+    @Volatile private var sourceDescs: List<SourceDesc> = emptyList()
+    private val cSent = java.util.concurrent.atomic.AtomicInteger(0)
+    private val cSkipped = java.util.concurrent.atomic.AtomicInteger(0)
+    private val cFailed = java.util.concurrent.atomic.AtomicInteger(0)
+    private val cCovered = java.util.concurrent.atomic.AtomicInteger(0)
 
     private class FatalForwarderException(message: String) : Exception(message)
 
@@ -171,6 +189,9 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
 
             val sources = resolveAll(session, cfg.sources)
             sourceInfo = sources.mapValues { (chatId, ref) -> FwdSource(usernameOf(session, chatId, ref), chatId) }
+            sourceDescs = sources.map { (chatId, ref) ->
+                SourceDesc(chatId, titleOf(session, chatId, ref), sourceInfo[chatId]?.username.orEmpty())
+            }
             val targetIds = resolveTargets(session, cfg)
             if (sources.isEmpty()) throw FatalForwarderException("None of the source channels could be found (is the account a member?)")
             log("INFO", "Forwarding ${sources.size} source(s) as ${account.name}.")
@@ -361,7 +382,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         var state = initial
         var lastRetryMs = System.currentTimeMillis()
         val albums = LinkedHashMap<Long, Pending>()
-        val loop = LiveLoopContext(session, cfg, sources, targetIds, albums, statePath)
+        val loop = LiveLoopContext(session, cfg, sources, targetIds, albums, statePath, incoming)
         while (currentCoroutineContext().isActive) {
             if (AccountLocks.isYieldRequested(cfg.accountId)) {
                 log("INFO", "Account needed by another task; pausing the forwarder briefly.")
@@ -369,6 +390,16 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
                 return
             }
             check(!session.closed) { "Telegram session closed unexpectedly" }
+
+            val task = if (paused) null else tasks.tryReceive().getOrNull()
+            if (task != null) {
+                queuedTasks.decrementAndGet()
+                state = runTask(loop, state, task)
+            }
+            if (paused) {
+                delay(500L) // live posts stay queued in the channel until /resume
+                continue
+            }
 
             val msg = withTimeoutOrNull(1_000L) { incoming.receiveCatching().getOrNull() }
             val now = System.currentTimeMillis()
@@ -457,35 +488,237 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
         targetIds: List<Long>,
         units: List<List<TdApi.Message>>,
         initial: ForwarderState,
-        statePath: File
+        statePath: File,
+        redo: Boolean = false,
+        persist: Boolean = true,
+        delaySec: Int? = null
     ): ForwarderState {
         var state = initial
         for (unit in units) {
             if (unit.isEmpty()) continue
             val chatId = unit.first().chatId
             val ids = unit.map { it.id }
-            if (ids.all { state.isHandled(chatId, it) }) continue
+            if (!redo && ids.all { state.isHandled(chatId, it) }) continue
             val reason = ForwardFilter.skipReason(
                 ForwardFilter.combine(unit.map { infoOf(it) }), cfg, sourceInfo[chatId] ?: FwdSource(chatId = chatId)
             )
             val sent = when {
                 reason != null -> {
                     log("INFO", "Skipped post ${ids.first()}: $reason.")
+                    cSkipped.incrementAndGet()
                     true
                 }
                 cfg.dryRun -> {
                     log("INFO", "Dry run: would forward ${ids.size} message(s) starting at ${ids.first()}.")
+                    cSent.incrementAndGet()
                     true
                 }
-                else -> forward(session, cfg, targetIds, chatId, ids)
+                else -> forward(session, cfg, targetIds, chatId, ids).also {
+                    if (it) cSent.incrementAndGet() else cFailed.incrementAndGet()
+                }
             }
-            state = if (sent) state.markHandled(chatId, ids) else state.markFailed(chatId, ids)
-            saveState(statePath, state)
-            val pauseSec = if (backfilling) cfg.backfillDelaySec else cfg.forwardDelaySec
+            if (persist) {
+                state = if (sent) {
+                    state.markHandled(chatId, ids).withCovered(chatId, ids.min(), ids.max())
+                } else {
+                    state.markFailed(chatId, ids)
+                }
+                saveState(statePath, state)
+            }
+            val pauseSec = delaySec ?: if (backfilling) cfg.backfillDelaySec else cfg.forwardDelaySec
             if (reason == null && !cfg.dryRun && sent && pauseSec > 0) delay(pauseSec * 1000L)
         }
         return state
     }
+
+    // ---- backfill jobs + control ---------------------------------------------------------------
+
+    private suspend fun runTask(loop: LiveLoopContext, state: ForwarderState, task: Task): ForwarderState = when (task) {
+        is Task.Backfill -> runBackfill(loop, state, task.request)
+        is Task.Reset -> {
+            val cleared = state.withoutProgress(task.chatIds)
+            saveState(loop.statePath, cleared)
+            log("INFO", "Forgot the saved progress of ${task.chatIds.size} source(s).")
+            cleared
+        }
+    }
+
+    private data class HistRef(val id: Long, val albumId: Long)
+
+    private suspend fun runBackfill(loop: LiveLoopContext, initial: ForwarderState, req: BackfillRequest): ForwarderState {
+        var state = initial
+        val chosen = BackfillParser.matchSources(sourceDescs, req.source).filter { loop.sources.containsKey(it.chatId) }
+        val description = BackfillParser.describe(req)
+        if (chosen.isEmpty()) {
+            log("WARN", "Backfill ($description): no source matches \"${req.source}\".")
+            return state
+        }
+        val dry = req.dryRun || loop.config.dryRun
+        val cfg = if (dry) loop.config.copy(dryRun = true) else loop.config
+        val before = intArrayOf(cSent.get(), cSkipped.get(), cFailed.get(), cCovered.get())
+        currentJob = description
+        cancelJob = false
+        backfilling = true
+        log("INFO", "Backfill started: $description.")
+        try {
+            for (src in chosen) {
+                if (stopJob()) break
+                state = backfillSource(loop, state, req, cfg, dry, src)
+            }
+        } finally {
+            backfilling = false
+            currentJob = null
+        }
+        val head = if (cancelJob) "Backfill cancelled" else "Backfill finished"
+        val verb = if (dry) "would forward" else "forwarded"
+        log(
+            "INFO",
+            "$head: $verb ${cSent.get() - before[0]}, skipped ${cSkipped.get() - before[1]}, " +
+                "failed ${cFailed.get() - before[2]}" +
+                (if (cCovered.get() > before[3]) "; ${cCovered.get() - before[3]} already handled by an earlier run (add redo to repeat them)." else ".")
+        )
+        cancelJob = false
+        return state
+    }
+
+    private suspend fun stopJob(): Boolean = cancelJob || !currentCoroutineContext().isActive
+
+    private suspend fun backfillSource(
+        loop: LiveLoopContext,
+        initial: ForwarderState,
+        req: BackfillRequest,
+        cfg: ForwarderConfig,
+        dry: Boolean,
+        src: SourceDesc
+    ): ForwarderState {
+        var state = initial
+        val refs = collectRefs(loop.session, src.chatId, req, state)
+        val units = ForwardGrouping.group(refs, { it.id }, { it.albumId })
+        log("INFO", "Backfill [${src.title}]: ${refs.size} post(s) to check.")
+        var runLo = 0L
+        var failed = false
+        for (unit in units) {
+            while (paused && !cancelJob) delay(500L)
+            if (stopJob() || AccountLocks.isYieldRequested(loop.config.accountId)) {
+                if (!cancelJob) log("INFO", "Backfill interrupted (account needed elsewhere); run it again, finished posts are skipped.")
+                break
+            }
+            state = liveTick(loop, state)
+            val ids = unit.map { it.id }
+            val res = loop.session.sendRequest(TdApi.GetMessages(src.chatId, ids.toLongArray()))
+            val messages = (res as? TdApi.Messages)?.messages?.filterNotNull().orEmpty().sortedBy { it.id }
+            val failedBefore = cFailed.get()
+            if (messages.isNotEmpty()) {
+                state = processUnits(
+                    loop.session, cfg, loop.targetIds, listOf(messages), state, loop.statePath,
+                    redo = req.reset, persist = !dry, delaySec = cfg.backfillDelaySec
+                )
+            }
+            if (cFailed.get() > failedBefore) failed = true
+            if (!dry && !failed) {
+                if (runLo == 0L) runLo = ids.min()
+                state = state.withCovered(src.chatId, runLo, ids.max())
+                saveState(loop.statePath, state)
+            }
+        }
+        return state
+    }
+
+    /** Newest-first walk of a source's history, narrowed by the request; returns light references only. */
+    private suspend fun collectRefs(
+        session: TdAccountSession,
+        chatId: Long,
+        req: BackfillRequest,
+        state: ForwarderState
+    ): List<HistRef> {
+        val out = ArrayList<HistRef>()
+        var scanned = 0
+        var from = 0L
+        var pages = 0
+        walk@ while (pages++ < MAX_HISTORY_PAGES && !stopJob()) {
+            val res = session.sendRequest(TdApi.GetChatHistory(chatId, from, 0, 100, false))
+            val page = (res as? TdApi.Messages)?.messages?.filterNotNull().orEmpty()
+            if (page.isEmpty()) break
+            for (m in page) {
+                if ((req.toId > 0 && m.id > req.toId) || (req.toSec > 0 && m.date > req.toSec)) continue
+                if ((req.fromId > 0 && m.id < req.fromId) || (req.fromSec > 0 && m.date < req.fromSec)) break@walk
+                scanned++
+                if (!req.isAll && scanned > req.limit) break@walk
+                if (!req.reset && state.isCovered(chatId, m.id)) {
+                    cCovered.incrementAndGet()
+                    continue
+                }
+                out.add(HistRef(m.id, m.mediaAlbumId))
+            }
+            from = page.last().id
+        }
+        return out
+    }
+
+    /** Lets live posts through while a long backfill runs. */
+    private suspend fun liveTick(loop: LiveLoopContext, initial: ForwarderState): ForwarderState {
+        var state = initial
+        val now = System.currentTimeMillis()
+        while (true) {
+            val m = loop.incoming.tryReceive().getOrNull() ?: break
+            state = handleLiveMessage(loop, state, m, now)
+        }
+        return processReadyAlbums(loop, takeReadyAlbums(loop.albums, now), state)
+    }
+
+    override fun submitBackfill(request: BackfillRequest): String {
+        if (sourceDescs.isEmpty()) return "The forwarder is not connected yet. Start it first."
+        if (BackfillParser.matchSources(sourceDescs, request.source).isEmpty()) {
+            return "No source matches \"${request.source}\"."
+        }
+        queuedTasks.incrementAndGet()
+        tasks.trySend(Task.Backfill(request))
+        val ahead = queuedTasks.get() - 1 + if (currentJob != null) 1 else 0
+        val text = BackfillParser.describe(request)
+        return if (ahead > 0) "Queued: $text ($ahead ahead)." else "Backfill starts now: $text."
+    }
+
+    override fun cancelBackfill(): String {
+        var dropped = 0
+        while (tasks.tryReceive().isSuccess) {
+            queuedTasks.decrementAndGet()
+            dropped++
+        }
+        val running = currentJob != null
+        if (running) cancelJob = true
+        return when {
+            running && dropped > 0 -> "Cancelling the running backfill and dropping $dropped queued."
+            running -> "Cancelling the running backfill."
+            dropped > 0 -> "Dropped $dropped queued backfill(s)."
+            else -> "No backfill is running."
+        }
+    }
+
+    override fun setPaused(paused: Boolean): String {
+        this.paused = paused
+        return if (paused) "Forwarding paused; live posts wait until you resume." else "Forwarding resumed."
+    }
+
+    override fun resetProgress(source: String): String {
+        val chosen = BackfillParser.matchSources(sourceDescs, source)
+        if (chosen.isEmpty()) return "No source matches \"$source\"."
+        queuedTasks.incrementAndGet()
+        tasks.trySend(Task.Reset(chosen.map { it.chatId }))
+        return "Forgetting the saved progress of ${chosen.size} source(s)."
+    }
+
+    override fun statusText(): String {
+        val lines = ArrayList<String>()
+        lines += "Sources: " + sourceDescs.joinToString(", ") { it.title.ifBlank { it.username } }.ifBlank { "(not connected)" }
+        lines += if (paused) "Paused" else "Running"
+        currentJob?.let { lines += "Backfill: $it" }
+        if (queuedTasks.get() > 0) lines += "Queued jobs: ${queuedTasks.get()}"
+        lines += "Forwarded ${cSent.get()}, skipped ${cSkipped.get()}, failed ${cFailed.get()} since start"
+        return lines.joinToString("\n")
+    }
+
+    private suspend fun titleOf(session: TdAccountSession, chatId: Long, ref: String): String =
+        (session.sendRequest(TdApi.GetChat(chatId)) as? TdApi.Chat)?.title ?: ref
 
     /** The primary target must exist; extra targets that cannot be found are skipped with a warning. */
     private suspend fun resolveTargets(session: TdAccountSession, cfg: ForwarderConfig): List<Long> {
@@ -638,6 +871,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner {
     companion object {
         const val ALBUM_IDLE_MS = 2_500L
         const val CATCH_UP_MAX = 2_000
+        const val MAX_HISTORY_PAGES = 3_000
         const val RETRY_FAILED_EVERY_MS = 5 * 60_000L
         private val TME_PREFIX = Regex("^(?:https?:)?(?://)?t\\.me/", RegexOption.IGNORE_CASE)
     }

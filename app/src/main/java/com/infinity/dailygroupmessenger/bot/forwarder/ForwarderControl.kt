@@ -1,0 +1,19 @@
+package com.infinity.dailygroupmessenger.bot.forwarder
+
+/** What the UI (and later chat commands) can ask a running channel forwarder to do. */
+interface ForwarderControl {
+    /** Queues a backfill; returns a message to show the person. */
+    fun submitBackfill(request: BackfillRequest): String
+
+    /** Stops the running backfill and drops queued ones. */
+    fun cancelBackfill(): String
+
+    /** Holds live forwarding and any running backfill until resumed. */
+    fun setPaused(paused: Boolean): String
+
+    /** Forgets what was already handled for matching sources (all when [source] is blank). */
+    fun resetProgress(source: String): String
+
+    /** Plain-text status: sources, pause state, running job, counters. */
+    fun statusText(): String
+}

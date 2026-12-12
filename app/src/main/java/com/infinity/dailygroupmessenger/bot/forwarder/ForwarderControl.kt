@@ -25,4 +25,15 @@ interface ForwarderControl {
 
     /** Stops the running approval after the current request. */
     fun stopJoins(): String
+
+    /**
+     * Runs a chat command (`/fwd …`, `/backfill …`) and returns the reply as Telegram HTML.
+     * [posterUsername] is the poster bot the command came through, used for `/fwd target here`.
+     */
+    suspend fun execute(command: FwdCommand, posterUsername: String = ""): String
+}
+
+/** How the queue poster reaches a forwarder running in the same app; null when there is none. */
+fun interface ForwarderBridge {
+    suspend fun run(commandText: String, posterUsername: String): String?
 }

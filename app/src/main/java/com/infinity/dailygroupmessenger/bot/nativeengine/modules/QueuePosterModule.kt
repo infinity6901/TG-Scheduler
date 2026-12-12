@@ -1,6 +1,8 @@
 package com.infinity.dailygroupmessenger.bot.nativeengine.modules
 
 import com.infinity.dailygroupmessenger.bot.data.TargetList
+import com.infinity.dailygroupmessenger.bot.forwarder.ForwarderBridge
+import com.infinity.dailygroupmessenger.bot.runtime.BotManager
 import com.infinity.dailygroupmessenger.bot.model.QueuePosterConfig
 import com.infinity.dailygroupmessenger.bot.nativeengine.NativeBotModule
 import com.infinity.dailygroupmessenger.bot.nativeengine.TelegramApiException
@@ -47,7 +49,9 @@ class QueuePosterModule(
     private val config: QueuePosterConfig,
     workDir: File,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val random: Random = Random.Default
+    private val random: Random = Random.Default,
+    /** Reaches a channel forwarder in the same app; looked up only when a /fwd command arrives. */
+    private val forwarder: ForwarderBridge = ForwarderBridge { text, poster -> BotManager.forwarderBridge.run(text, poster) }
 ) : NativeBotModule {
 
     override val allowedUpdates: List<String> = listOf("message")
@@ -281,10 +285,20 @@ class QueuePosterModule(
                 else "⚠️ Nothing was posted (queue empty, or the channel is not set / rejected the post)."
             }
             "/set" -> handleSet(client, args, log)
+            "/fwd", "/backfill" -> forwarderReply(client, text)
             else -> statusText()
         }
         log("INFO", "Admin command $command handled.")
         runCatching { client.sendMessage(chatId, reply) }
+    }
+
+    private var ownUsername: String? = null
+
+    private suspend fun forwarderReply(client: TelegramBotApiClient, text: String): String {
+        val username = ownUsername ?: runCatching { client.getMe().username }.getOrNull().orEmpty().also { ownUsername = it }
+        return runCatching { forwarder.run(text, username) }
+            .getOrElse { "⚠️ The forwarder could not run that: ${it.message}" }
+            ?: "No channel forwarder is running in this app. Start one from the Bots tab."
     }
 
     private fun schedulerText(): String =

@@ -97,6 +97,13 @@ private fun QueuePosterFields(config: QueuePosterConfig, onChange: (QueuePosterC
         value = config.targetChatId, onValueChange = { onChange(config.copy(targetChatId = it.trim())) },
         label = { Text("Target chat ID or @channel") }, singleLine = true, modifier = Modifier.fillMaxWidth()
     )
+    ListTextField(
+        values = config.extraTargetChatIds,
+        onValues = { onChange(config.copy(extraTargetChatIds = it)) },
+        label = "Also post to (optional)",
+        hint = "More chats, one per line or separated by commas",
+        splitOnSpaces = true
+    )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         IntField(config.postsPerBatch, "Posts per batch", Modifier.weight(1f)) { onChange(config.copy(postsPerBatch = it)) }
         IntField(config.intervalHours, "Every (hours)", Modifier.weight(1f)) { onChange(config.copy(intervalHours = it)) }
@@ -194,6 +201,13 @@ internal fun ForwarderEditorFields(
         singleLine = true,
         modifier = Modifier.fillMaxWidth()
     )
+    ListTextField(
+        values = config.extraTargets,
+        onValues = { onConfigChange(config.copy(extraTargets = it)) },
+        label = "Also forward to (optional)",
+        hint = "More targets, one per line or separated by commas",
+        splitOnSpaces = true
+    )
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Toggle(config.mediaOnly, "Media only") { onConfigChange(config.copy(mediaOnly = it)) }
         Toggle(config.photosOnly, "Photos only") { onConfigChange(config.copy(photosOnly = it)) }
@@ -208,6 +222,13 @@ internal fun ForwarderEditorFields(
         onValues = { onConfigChange(config.copy(skipWords = it)) },
         label = "Skip posts containing"
     )
+    ListTextField(
+        values = config.allowLinks,
+        onValues = { onConfigChange(config.copy(allowLinks = it)) },
+        label = "Allowed links (never skipped)",
+        hint = "Domains, @handles or paths: pixiv.net, @mychannel, t.me/mychannel. Links to the source channel itself are always allowed.",
+        splitOnSpaces = true
+    )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         IntField(config.forwardDelaySec, "Delay (s)", Modifier.weight(1f)) {
             onConfigChange(config.copy(forwardDelaySec = it.coerceIn(0, 600)))
@@ -215,6 +236,25 @@ internal fun ForwarderEditorFields(
         IntField(config.backfillOnStart, "Backfill last N", Modifier.weight(1f)) {
             onConfigChange(config.copy(backfillOnStart = it.coerceIn(0, 500)))
         }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IntField(config.backfillDelaySec, "Backfill delay (s)", Modifier.weight(1f)) {
+            onConfigChange(config.copy(backfillDelaySec = it.coerceIn(0, 600)))
+        }
+        IntField(config.maxCaptionLen, "Max caption (0=off)", Modifier.weight(1f)) {
+            onConfigChange(config.copy(maxCaptionLen = it.coerceIn(0, 4096)))
+        }
+    }
+    OutlinedTextField(
+        value = config.joinsChannel,
+        onValueChange = { onConfigChange(config.copy(joinsChannel = it.trim())) },
+        label = { Text("Join requests channel (optional)") },
+        supportingText = { Text("Your account must be an admin there. Approve the backlog from the bot's Tools.") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth()
+    )
+    IntField(config.joinsDelaySec, "Seconds between approvals") {
+        onConfigChange(config.copy(joinsDelaySec = it.coerceIn(1, 600)))
     }
 }
 
@@ -361,6 +401,13 @@ private fun CleanCopyFields(config: CleanCopyConfig, onChange: (CleanCopyConfig)
         label = { Text("Destination chat ID or @channel") },
         singleLine = true,
         modifier = Modifier.fillMaxWidth()
+    )
+    ListTextField(
+        values = config.extraDestChatIds,
+        onValues = { onChange(config.copy(extraDestChatIds = it)) },
+        label = "Also copy to (optional)",
+        hint = "More destinations, one per line or separated by commas",
+        splitOnSpaces = true
     )
     ListTextField(
         values = config.requiredHashtags,

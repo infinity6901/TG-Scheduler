@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -128,6 +129,7 @@ fun BotsScreen(
     var showEngineChoice by remember { mutableStateOf(false) }
     var editorBot by remember { mutableStateOf<BotConfig?>(null) }
     var editorIsNew by remember { mutableStateOf(false) }
+    var toolsBot by remember { mutableStateOf<BotConfig?>(null) }
     var deletingBot by remember { mutableStateOf<BotConfig?>(null) }
     var logBot by remember { mutableStateOf<BotConfig?>(null) }
     var settingsExpanded by remember { mutableStateOf(!batteryOk) }
@@ -272,12 +274,15 @@ fun BotsScreen(
                 onToggle = { vm.toggleBot(bot, it) },
                 onLogs = { logBot = bot },
                 onEdit = { editorBot = bot; editorIsNew = false },
-                onDelete = { deletingBot = bot }
+                onDelete = { deletingBot = bot },
+                onTools = if (bot.engine == BotEngineType.ACCOUNT_FORWARDER && running) ({ toolsBot = bot }) else null
             )
         }
 
         item { Spacer(Modifier.height(72.dp)) }
     }
+
+    toolsBot?.let { bot -> ForwarderToolsDialog(bot = bot, onDismiss = { toolsBot = null }) }
 
     pendingRestore?.let { plan ->
         AlertDialog(
@@ -407,7 +412,8 @@ private fun BotCard(
     onToggle: (Boolean) -> Unit,
     onLogs: () -> Unit,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onTools: (() -> Unit)? = null
 ) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -474,6 +480,11 @@ private fun BotCard(
                 }
                 IconButton(onClick = onEdit) {
                     Icon(Icons.Default.Edit, contentDescription = "Edit ${bot.name.ifBlank { "bot" }}")
+                }
+                if (onTools != null) {
+                    IconButton(onClick = onTools) {
+                        Icon(Icons.Default.Build, contentDescription = "Forwarder tools for ${bot.name.ifBlank { "bot" }}")
+                    }
                 }
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = onDelete) {

@@ -23,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -31,6 +32,7 @@ import com.infinity.dailygroupmessenger.bot.forwarder.BackfillParser
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
 import com.infinity.dailygroupmessenger.bot.runtime.BotManager
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Live controls of a running channel forwarder: backfill past posts, pause, cancel, forget progress. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -46,6 +48,8 @@ fun ForwarderToolsDialog(bot: BotConfig, onDismiss: () -> Unit) {
     var source by remember { mutableStateOf("") }
     var redo by remember { mutableStateOf(false) }
     var dryRun by remember { mutableStateOf(true) }
+    var joinAmount by remember { mutableStateOf("50") }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(bot.id) {
         while (true) {
@@ -126,6 +130,22 @@ fun ForwarderToolsDialog(bot: BotConfig, onDismiss: () -> Unit) {
                     OutlinedButton(onClick = { message = BotManager.forwarderControl(bot.id)?.setPaused(true) }) { Text("Pause") }
                     OutlinedButton(onClick = { message = BotManager.forwarderControl(bot.id)?.setPaused(false) }) { Text("Resume") }
                     OutlinedButton(onClick = { message = BotManager.forwarderControl(bot.id)?.cancelBackfill() }) { Text("Cancel") }
+                }
+                Text("Join requests", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+                OutlinedTextField(
+                    value = joinAmount, onValueChange = { joinAmount = it.trim() },
+                    label = { Text("How many to approve (number or all)") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        scope.launch { message = BotManager.forwarderControl(bot.id)?.joinsCount() }
+                    }) { Text("Count") }
+                    Button(onClick = {
+                        val amount = if (joinAmount.equals("all", true)) 0 else joinAmount.toIntOrNull()?.takeIf { it > 0 }
+                        message = if (amount == null) "Enter a number, or all." else BotManager.forwarderControl(bot.id)?.approveJoins(amount)
+                    }) { Text("Approve") }
+                    OutlinedButton(onClick = { message = BotManager.forwarderControl(bot.id)?.stopJoins() }) { Text("Stop") }
                 }
                 OutlinedButton(
                     onClick = { message = BotManager.forwarderControl(bot.id)?.resetProgress(source) },

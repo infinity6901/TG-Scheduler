@@ -9,6 +9,8 @@ import com.infinity.dailygroupmessenger.bot.runtime.BotRunner
 import com.infinity.dailygroupmessenger.data.ConfigStore
 import com.infinity.dailygroupmessenger.tdlib.AccountLocks
 import com.infinity.dailygroupmessenger.tdlib.TdAccountSession
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,11 +100,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
 
     private fun effectiveConfig(): ForwarderConfig = ForwarderSettings.effective(baseConfig, overrides)
 
-    private val overridesSerializer =
-        kotlinx.serialization.builtins.MapSerializer(
-            kotlinx.serialization.builtins.serializer<String>(),
-            kotlinx.serialization.builtins.serializer<String>()
-        )
+    private val overridesSerializer = MapSerializer(String.serializer(), String.serializer())
 
     private fun loadOverrides(file: File): Map<String, String> =
         runCatching { json.decodeFromString(overridesSerializer, file.readText()) }.getOrDefault(emptyMap())

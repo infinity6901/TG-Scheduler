@@ -11,6 +11,8 @@ data class ForwarderConfig(
     val sources: List<String> = emptyList(),
     /** Where posts go: `@botusername` (e.g. the queue poster bot), another chat, or a numeric id. */
     val target: String = "",
+    /** More targets that get every forwarded post in addition to [target]. */
+    val extraTargets: List<String> = emptyList(),
     val mediaOnly: Boolean = true,
     val photosOnly: Boolean = false,
     val skipForwards: Boolean = false,

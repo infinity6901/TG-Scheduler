@@ -1,5 +1,6 @@
 package com.infinity.dailygroupmessenger.bot.nativeengine.modules
 
+import com.infinity.dailygroupmessenger.bot.data.TargetList
 import com.infinity.dailygroupmessenger.bot.model.QueuePosterConfig
 import com.infinity.dailygroupmessenger.bot.nativeengine.NativeBotModule
 import com.infinity.dailygroupmessenger.bot.nativeengine.TelegramApiException
@@ -82,6 +83,9 @@ class QueuePosterModule(
     private val captionMode: String get() = overrides.captionMode ?: config.captionMode
     private val extraHashtags: String get() = overrides.extraHashtags ?: config.extraHashtags
     private val targetChatId: String get() = overrides.channel ?: config.targetChatId
+
+    /** Primary channel (or its /set override) plus any extra targets from the bot settings. */
+    private val targets: List<String> get() = TargetList.merge(targetChatId, config.extraTargetChatIds)
 
     private val fixedMinutes: Int
         get() {
@@ -298,6 +302,9 @@ class QueuePosterModule(
         sb.append("• Schedule: <b>${schedulerText()}</b> ($postsPerRun/drop) · Next in <b>${remaining / 60}m ${"%02d".format(remaining % 60)}s</b>\n")
         sb.append("• Quiet hours: <b>$quiet</b>\n")
         sb.append("• Channel: <code>${esc(targetChatId.ifBlank { "(not set)" })}</code>\n")
+        if (config.extraTargetChatIds.isNotEmpty()) {
+            sb.append("• Also posts to: <code>${esc(targets.drop(1).joinToString(", "))}</code>\n")
+        }
         sb.append("• Caption: <b>${esc(captionMode)}</b> · Extra tags: <code>${esc(extraHashtags.ifBlank { "(none)" })}</code>\n")
         if (s.failed > 0) sb.append("\n⚠️ ${s.failed} failed item(s): <code>/retry</code> puts them back.\n")
         sb.append("\nCommands: /post [n] · /pause · /resume · /set · /retry · /clear")
@@ -402,8 +409,8 @@ class QueuePosterModule(
         count: Int,
         log: (String, String) -> Unit
     ): Int {
-        val target = targetChatId
-        if (target.isBlank()) {
+        val target = targets
+        if (target.isEmpty()) {
             log("WARN", "Queue target chat is not configured; flush skipped.")
             return 0
         }
@@ -415,7 +422,7 @@ class QueuePosterModule(
 
     private suspend fun flushMedia(
         client: TelegramBotApiClient,
-        target: String,
+        target: List<String>,
         posts: List<QueuedPost>,
         log: (String, String) -> Unit
     ): Int {
@@ -429,7 +436,7 @@ class QueuePosterModule(
 
     private suspend fun flushLegacy(
         client: TelegramBotApiClient,
-        target: String,
+        target: List<String>,
         posts: List<QueuedPost>,
         log: (String, String) -> Unit
     ): Int {
@@ -438,7 +445,7 @@ class QueuePosterModule(
             if (copyGroup(client, target, key.first, key.second, group, log)) {
                 sent += group.size
                 group.forEach { queue.markPosted(it) }
-                log("INFO", "Flushed ${group.size} post(s) from ${key.first} to $target.")
+                log("INFO", "Flushed ${group.size} post(s) from ${key.first} to ${target.joinToString(", ")}.")
             }
         }
         return sent
@@ -446,57 +453,96 @@ class QueuePosterModule(
 
     private suspend fun copyGroup(
         client: TelegramBotApiClient,
-        target: String,
+        targets: List<String>,
         fromChatId: String,
         mediaGroupId: String?,
         posts: List<QueuedPost>,
         log: (String, String) -> Unit
     ): Boolean {
+        var delivered = 0
+        var firstError: Exception? = null
         try {
-            if (mediaGroupId != null && posts.size > 1) {
-                client.copyMessages(target, fromChatId, posts.map { it.messageId })
-            } else {
-                posts.forEach { client.copyMessage(target, fromChatId, it.messageId) }
+            for (target in targets) {
+                try {
+                    if (mediaGroupId != null && posts.size > 1) {
+                        client.copyMessages(target, fromChatId, posts.map { it.messageId })
+                    } else {
+                        posts.forEach { client.copyMessage(target, fromChatId, it.messageId) }
+                    }
+                    delivered += 1
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log("ERROR", "Flush from $fromChatId to $target failed: ${e.message}")
+                    if (firstError == null) firstError = e
+                }
             }
-            return true
         } catch (e: CancellationException) {
-            posts.forEach { queue.release(it) }
+            // Already posted somewhere: do not queue it again and duplicate it on the next start.
+            if (delivered == 0) posts.forEach { queue.release(it) }
             throw e
-        } catch (e: Exception) {
-            log("ERROR", "Flush failed for $fromChatId (kept in the queue): ${e.message}")
+        }
+        if (delivered == 0) {
+            log("ERROR", "Flush failed for $fromChatId (kept in the queue): ${firstError?.message}")
             posts.forEach { queue.release(it) }
             return false
         }
+        if (firstError != null) log("WARN", "Posted to $delivered of ${targets.size} targets; the rest were skipped to avoid duplicates.")
+        return true
     }
 
     private suspend fun publishMedia(
         client: TelegramBotApiClient,
-        target: String,
+        targets: List<String>,
         post: QueuedPost,
         log: (String, String) -> Unit
     ): Boolean {
         val caption = QueuePosterSupport.buildCaption(post.caption, post.tags, captionMode, extraHashtags)
+        var delivered = 0
+        var firstError: Exception? = null
         try {
-            QueuePosterSupport.planSends(post.media).forEachIndexed { n, chunk ->
-                sendChunk(client, target, chunk, if (n == 0) caption else "")
+            for (target in targets) {
+                try {
+                    QueuePosterSupport.planSends(post.media).forEachIndexed { n, chunk ->
+                        sendChunk(client, target, chunk, if (n == 0) caption else "")
+                    }
+                    delivered += 1
+                    log("INFO", "Posted ${post.media.size} media to $target.")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log("ERROR", "Could not post to $target: ${e.message}")
+                    if (firstError == null) firstError = e
+                }
             }
-            queue.markPosted(post)
-            log("INFO", "Posted ${post.media.size} media to $target.")
-            return true
         } catch (e: CancellationException) {
-            queue.release(post)
+            if (delivered == 0) queue.release(post) else queue.markPosted(post)
             throw e
-        } catch (e: TelegramApiException) {
-            if (e.code == 400 || e.code == 413) {
-                log("ERROR", "Item rejected by Telegram, marked failed (use /retry): ${e.message}")
+        }
+        if (delivered > 0) {
+            queue.markPosted(post)
+            // Retrying would duplicate the post in the chats that already got it.
+            if (firstError != null) log("WARN", "Posted to $delivered of ${targets.size} targets; the rest were skipped to avoid duplicates.")
+            return true
+        }
+        return handleMediaFailure(post, firstError, log)
+    }
+
+    private fun handleMediaFailure(post: QueuedPost, error: Exception?, log: (String, String) -> Unit): Boolean {
+        val rejected = error is TelegramApiException && (error.code == 400 || error.code == 413)
+        when {
+            rejected -> {
+                log("ERROR", "Item rejected by Telegram, marked failed (use /retry): ${error?.message}")
                 queue.markFailed(post)
-            } else {
-                log("ERROR", "Could not post item (kept in the queue): ${e.message}")
+            }
+            error is TelegramApiException -> {
+                log("ERROR", "Could not post item (kept in the queue): ${error.message}")
                 queue.release(post)
             }
-        } catch (e: Exception) {
-            log("ERROR", "Unexpected error posting item (kept in the queue): ${e.message}")
-            queue.release(post)
+            else -> {
+                log("ERROR", "Unexpected error posting item (kept in the queue): ${error?.message}")
+                queue.release(post)
+            }
         }
         return false
     }

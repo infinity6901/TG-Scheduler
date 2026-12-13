@@ -76,13 +76,15 @@ class ForwarderSettingsTest {
     @Test
     fun documentsOnlyRequireTagsAndFileExtsRoundTrip() {
         assertEquals("on", ok("documents_only", "yes"))
+        assertEquals("on", ok("backfill_all", "yes"))
         assertEquals("#share,#files", ok("require_tags", "#Share #FILES"))
         assertEquals("pdf,zip", ok("file_exts", "PDF, zip"))
         val eff = ForwarderSettings.effective(
             base,
-            mapOf("documents_only" to "on", "require_tags" to "#share,#files", "file_exts" to "pdf,zip")
+            mapOf("documents_only" to "on", "backfill_all" to "on", "require_tags" to "#share,#files", "file_exts" to "pdf,zip")
         )
         assertEquals(true, eff.documentsOnly)
+        assertEquals(true, eff.backfillAllOnStart)
         assertEquals(listOf("#share", "#files"), eff.requireTags)
         assertEquals(listOf("pdf", "zip"), eff.fileExtensions)
     }

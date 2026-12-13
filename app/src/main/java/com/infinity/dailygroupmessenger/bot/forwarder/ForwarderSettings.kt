@@ -7,7 +7,7 @@ package com.infinity.dailygroupmessenger.bot.forwarder
 object ForwarderSettings {
 
     val KEYS: List<String> = listOf(
-        "media_only", "photos_only", "documents_only", "skip_forwards", "skip_links", "skip_buttons", "drop_author", "dry_run",
+        "media_only", "photos_only", "documents_only", "skip_forwards", "skip_links", "skip_buttons", "drop_author", "backfill_all", "dry_run",
         "max_caption_len", "forward_delay", "backfill_delay", "joins_delay",
         "require_tags", "file_exts", "skip_words", "allow_links", "sources", "target", "extra_targets", "joins_channel"
     )
@@ -15,7 +15,7 @@ object ForwarderSettings {
     /** These need the forwarder to reconnect before they take effect. */
     val RESTART_KEYS: Set<String> = setOf("sources", "target", "extra_targets")
 
-    private val BOOLS = setOf("media_only", "photos_only", "documents_only", "skip_forwards", "skip_links", "skip_buttons", "drop_author", "dry_run")
+    private val BOOLS = setOf("media_only", "photos_only", "documents_only", "skip_forwards", "skip_links", "skip_buttons", "drop_author", "backfill_all", "dry_run")
     private val INT_MIN = mapOf(
         "max_caption_len" to 0, "forward_delay" to 0, "backfill_delay" to 0, "joins_delay" to 1
     )
@@ -104,6 +104,7 @@ object ForwarderSettings {
         "skip_links" -> cfg.copy(skipLinks = value == "on")
         "skip_buttons" -> cfg.copy(skipButtons = value == "on")
         "drop_author" -> cfg.copy(dropAuthor = value == "on")
+        "backfill_all" -> cfg.copy(backfillAllOnStart = value == "on")
         "dry_run" -> cfg.copy(dryRun = value == "on")
         "max_caption_len" -> cfg.copy(maxCaptionLen = value.toIntOrNull() ?: cfg.maxCaptionLen)
         "forward_delay" -> cfg.copy(forwardDelaySec = value.toIntOrNull() ?: cfg.forwardDelaySec)
@@ -132,6 +133,7 @@ object ForwarderSettings {
         "skip_links" -> onOff(cfg.skipLinks)
         "skip_buttons" -> onOff(cfg.skipButtons)
         "drop_author" -> onOff(cfg.dropAuthor)
+        "backfill_all" -> onOff(cfg.backfillAllOnStart)
         "dry_run" -> onOff(cfg.dryRun)
         "max_caption_len" -> cfg.maxCaptionLen.toString()
         "forward_delay" -> cfg.forwardDelaySec.toString()

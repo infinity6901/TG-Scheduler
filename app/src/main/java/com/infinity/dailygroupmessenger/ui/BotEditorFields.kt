@@ -217,6 +217,7 @@ internal fun ForwarderEditorFields(
         Toggle(config.skipLinks, "Skip links") { onConfigChange(config.copy(skipLinks = it)) }
         Toggle(config.skipButtons, "Skip buttons") { onConfigChange(config.copy(skipButtons = it)) }
         Toggle(config.dropAuthor, "No forward header") { onConfigChange(config.copy(dropAuthor = it)) }
+        Toggle(config.backfillAllOnStart, "Backfill all on start") { onConfigChange(config.copy(backfillAllOnStart = it)) }
         Toggle(config.dryRun, "Dry run") { onConfigChange(config.copy(dryRun = it)) }
     }
     ListTextField(
@@ -319,6 +320,7 @@ internal fun SavedMessagesSharerEditorFields(
         Toggle(config.mediaOnly, "Media only") { onConfigChange(config.copy(mediaOnly = it)) }
         Toggle(config.photosOnly, "Photos only") { onConfigChange(config.copy(photosOnly = it)) }
         Toggle(config.dropAuthor, "No forward header") { onConfigChange(config.copy(dropAuthor = it)) }
+        Toggle(config.backfillAllOnStart, "Backfill all on start") { onConfigChange(config.copy(backfillAllOnStart = it)) }
         Toggle(config.dryRun, "Dry run") { onConfigChange(config.copy(dryRun = it)) }
     }
     ListTextField(

@@ -122,6 +122,9 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
     /** True while catching up on past posts; those use the longer backfill delay. */
     private var backfilling = false
 
+    /** Ensures `backfillAllOnStart` only queues once per bot start, not on every reconnect. */
+    private var startupBackfillQueued = false
+
     override suspend fun start(context: Context?, config: BotConfig, workDir: File, onLog: (String, String) -> Unit) {
         if (scope != null) return
         log = onLog
@@ -141,6 +144,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         settingsPath = File(workDir, "forwarder_settings.json").also { it.parentFile?.mkdirs() }
         overrides = settingsPath?.takeIf { it.exists() }?.let(::loadOverrides).orEmpty()
         restartRequested = false
+        startupBackfillQueued = false
         stopping = false
         _status.value = BotRunState(botId = botId, status = BotStatus.STARTING)
         val s = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -249,6 +253,10 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
                 state = catchUp(session, cfg, sources, targetIds, state, statePath)
             } finally {
                 backfilling = false
+            }
+            if (cfg.backfillAllOnStart && !startupBackfillQueued) {
+                startupBackfillQueued = true
+                submitBackfill(BackfillRequest(spec = "all", dryRun = cfg.dryRun))
             }
             eventLoop(session, cfg, sources, targetIds, incoming, state, statePath)
         } finally {
@@ -574,7 +582,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
                     cSent.incrementAndGet()
                     true
                 }
-                else -> forward(session, cfg, targetIds, chatId, ids).also {
+                else -> forward(session, cfg, targetIds, chatId, unit).also {
                     if (it) cSent.incrementAndGet() else cFailed.incrementAndGet()
                 }
             }
@@ -997,11 +1005,11 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         cfg: ForwarderConfig,
         targetIds: List<Long>,
         chatId: Long,
-        ids: List<Long>
+        unit: List<TdApi.Message>
     ): Boolean {
         val results = ArrayList<Boolean>(targetIds.size)
         for ((index, target) in targetIds.withIndex()) {
-            results += forwardTo(session, cfg, target, chatId, ids)
+            results += forwardTo(session, cfg, target, chatId, unit)
             if (index < targetIds.size - 1 && cfg.forwardDelaySec > 0) delay(cfg.forwardDelaySec * 1000L)
         }
         if (results.any { it } && !results.all { it }) {
@@ -1010,24 +1018,104 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         return results.any { it }
     }
 
+    private fun toCopyContent(m: TdApi.Message): TdApi.InputMessageContent? = when (val content = m.content) {
+        is TdApi.MessageDocument -> content.document.document.remote?.id?.takeIf { it.isNotBlank() }?.let { rid ->
+            TdApi.InputMessageDocument().apply {
+                document = TdApi.InputFileRemote(rid)
+                caption = content.caption
+            }
+        }
+        is TdApi.MessageVideo -> content.video.video.remote?.id?.takeIf { it.isNotBlank() }?.let { rid ->
+            TdApi.InputMessageVideo().apply {
+                video = TdApi.InputFileRemote(rid)
+                duration = content.video.duration
+                width = content.video.width
+                height = content.video.height
+                supportsStreaming = content.video.supportsStreaming
+                caption = content.caption
+                hasSpoiler = content.hasSpoiler
+                showCaptionAboveMedia = content.showCaptionAboveMedia
+            }
+        }
+        is TdApi.MessagePhoto -> content.photo.sizes.maxByOrNull { it.width * it.height }
+            ?.let { largest ->
+                largest.photo.remote?.id?.takeIf { it.isNotBlank() }?.let { rid ->
+                    TdApi.InputMessagePhoto().apply {
+                        photo = TdApi.InputFileRemote(rid)
+                        width = largest.width
+                        height = largest.height
+                        caption = content.caption
+                        hasSpoiler = content.hasSpoiler
+                        showCaptionAboveMedia = content.showCaptionAboveMedia
+                    }
+                }
+            }
+        is TdApi.MessageAnimation -> content.animation.animation.remote?.id?.takeIf { it.isNotBlank() }?.let { rid ->
+            TdApi.InputMessageAnimation().apply {
+                animation = TdApi.InputFileRemote(rid)
+                duration = content.animation.duration
+                width = content.animation.width
+                height = content.animation.height
+                caption = content.caption
+                hasSpoiler = content.hasSpoiler
+                showCaptionAboveMedia = content.showCaptionAboveMedia
+            }
+        }
+        is TdApi.MessageAudio -> content.audio.audio.remote?.id?.takeIf { it.isNotBlank() }?.let { rid ->
+            TdApi.InputMessageAudio().apply {
+                audio = TdApi.InputFileRemote(rid)
+                duration = content.audio.duration
+                title = content.audio.title
+                performer = content.audio.performer
+                caption = content.caption
+            }
+        }
+        is TdApi.MessageText -> TdApi.InputMessageText().apply {
+            text = content.text
+        }
+        else -> null
+    }
+
+    private fun isAlbumCompatible(c: TdApi.InputMessageContent): Boolean =
+        c is TdApi.InputMessagePhoto ||
+            c is TdApi.InputMessageVideo ||
+            c is TdApi.InputMessageDocument ||
+            c is TdApi.InputMessageAudio
+
     private suspend fun forwardTo(
         session: TdAccountSession,
         cfg: ForwarderConfig,
         targetId: Long,
         chatId: Long,
-        ids: List<Long>
+        unit: List<TdApi.Message>
     ): Boolean {
+        val ids = unit.map { it.id }
+        val copyContents = if (cfg.dropAuthor) unit.map { toCopyContent(it) } else emptyList()
+        val canCleanCopySingle = cfg.dropAuthor && unit.size == 1 && copyContents.firstOrNull() != null
+        val canCleanCopyAlbum = cfg.dropAuthor && unit.size > 1 &&
+            copyContents.all { it != null && isAlbumCompatible(it) }
         repeat(3) { attempt ->
-            val req = TdApi.ForwardMessages().apply {
-                this.chatId = targetId
-                this.fromChatId = chatId
-                this.messageIds = ids.toLongArray()
-                this.sendCopy = cfg.dropAuthor
-                this.removeCaption = false
+            val req: TdApi.Function = when {
+                canCleanCopySingle -> TdApi.SendMessage().apply {
+                    this.chatId = targetId
+                    this.inputMessageContent = copyContents.first()!!
+                }
+                canCleanCopyAlbum -> TdApi.SendMessageAlbum().apply {
+                    this.chatId = targetId
+                    this.inputMessageContents = copyContents.filterNotNull().toTypedArray()
+                }
+                else -> TdApi.ForwardMessages().apply {
+                    this.chatId = targetId
+                    this.fromChatId = chatId
+                    this.messageIds = ids.toLongArray()
+                    this.sendCopy = cfg.dropAuthor
+                    this.removeCaption = false
+                }
             }
             when (val res = session.sendRequest(req)) {
-                is TdApi.Messages -> {
-                    log("INFO", "Forwarded ${ids.size} message(s) from $chatId to $targetId.")
+                is TdApi.Message, is TdApi.Messages -> {
+                    val verb = if (canCleanCopySingle || canCleanCopyAlbum) "Clean-copied" else "Forwarded"
+                    log("INFO", "$verb ${ids.size} message(s) from $chatId to $targetId.")
                     return true
                 }
                 is TdApi.Error -> {

@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -27,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.infinity.dailygroupmessenger.bot.forwarder.BackfillParser
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
@@ -104,6 +106,11 @@ fun ForwarderToolsDialog(bot: BotConfig, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth()
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = spec.equals("all", true),
+                        onClick = { spec = if (spec.equals("all", true)) "" else "all" },
+                        label = { Text("Backfill all") }
+                    )
                     FilterChip(selected = dryRun, onClick = { dryRun = !dryRun }, label = { Text("Dry run") })
                     FilterChip(selected = redo, onClick = { redo = !redo }, label = { Text("Redo handled posts") })
                 }
@@ -126,10 +133,26 @@ fun ForwarderToolsDialog(bot: BotConfig, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth()
                 ) { Text(if (dryRun) "Preview backfill (dry run)" else "Start backfill") }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
-                    OutlinedButton(onClick = { message = BotManager.forwarderControl(bot.id)?.setPaused(true) }) { Text("Pause") }
-                    OutlinedButton(onClick = { message = BotManager.forwarderControl(bot.id)?.setPaused(false) }) { Text("Resume") }
-                    OutlinedButton(onClick = { message = BotManager.forwarderControl(bot.id)?.cancelBackfill() }) { Text("Cancel") }
+                val compactPad = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { message = BotManager.forwarderControl(bot.id)?.setPaused(true) },
+                        contentPadding = compactPad,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Pause", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                    OutlinedButton(
+                        onClick = { message = BotManager.forwarderControl(bot.id)?.setPaused(false) },
+                        contentPadding = compactPad,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Resume", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                    OutlinedButton(
+                        onClick = { message = BotManager.forwarderControl(bot.id)?.cancelBackfill() },
+                        contentPadding = compactPad,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Cancel", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                 }
                 Text("Join requests", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
                 OutlinedTextField(
@@ -137,15 +160,28 @@ fun ForwarderToolsDialog(bot: BotConfig, onDismiss: () -> Unit) {
                     label = { Text("How many to approve (number or all)") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
-                        scope.launch { message = BotManager.forwarderControl(bot.id)?.joinsCount() }
-                    }) { Text("Count") }
-                    Button(onClick = {
-                        val amount = if (joinAmount.equals("all", true)) 0 else joinAmount.toIntOrNull()?.takeIf { it > 0 }
-                        message = if (amount == null) "Enter a number, or all." else BotManager.forwarderControl(bot.id)?.approveJoins(amount)
-                    }) { Text("Approve") }
-                    OutlinedButton(onClick = { message = BotManager.forwarderControl(bot.id)?.stopJoins() }) { Text("Stop") }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = { scope.launch { message = BotManager.forwarderControl(bot.id)?.joinsCount() } },
+                        contentPadding = compactPad,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Count", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                    Button(
+                        onClick = {
+                            val amount = if (joinAmount.equals("all", true)) 0 else joinAmount.toIntOrNull()?.takeIf { it > 0 }
+                            message = if (amount == null) "Enter a number, or all." else BotManager.forwarderControl(bot.id)?.approveJoins(amount)
+                        },
+                        contentPadding = compactPad,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Approve", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                    OutlinedButton(
+                        onClick = { message = BotManager.forwarderControl(bot.id)?.stopJoins() },
+                        contentPadding = compactPad,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Stop", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                 }
                 OutlinedButton(
                     onClick = { message = BotManager.forwarderControl(bot.id)?.resetProgress(source) },

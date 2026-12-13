@@ -37,6 +37,8 @@ data class ForwarderConfig(
     val backfillDelaySec: Int = 4,
     /** On every start, also forward the latest N posts of each source (already handled ones are skipped). */
     val backfillOnStart: Int = 0,
+    /** On start, queue a full-history backfill of every source (already handled posts are skipped). */
+    val backfillAllOnStart: Boolean = false,
     /** Log what would be forwarded without forwarding anything. */
     val dryRun: Boolean = false,
     /** Channel whose pending join requests can be approved from the forwarder tools; the account must be an admin there. */

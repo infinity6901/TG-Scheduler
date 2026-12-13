@@ -1095,7 +1095,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         val canCleanCopyAlbum = cfg.dropAuthor && unit.size > 1 &&
             copyContents.all { it != null && isAlbumCompatible(it) }
         repeat(3) { attempt ->
-            val req: TdApi.Function = when {
+            val req: TdApi.Function<*> = when {
                 canCleanCopySingle -> TdApi.SendMessage().apply {
                     this.chatId = targetId
                     this.inputMessageContent = copyContents.first()!!

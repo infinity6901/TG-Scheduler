@@ -275,7 +275,7 @@ fun BotsScreen(
                 onLogs = { logBot = bot },
                 onEdit = { editorBot = bot; editorIsNew = false },
                 onDelete = { deletingBot = bot },
-                onTools = if (bot.engine == BotEngineType.ACCOUNT_FORWARDER && running) ({ toolsBot = bot }) else null
+                onTools = if ((bot.engine == BotEngineType.ACCOUNT_FORWARDER || bot.engine == BotEngineType.SAVED_MESSAGES_SHARER) && running) ({ toolsBot = bot }) else null
             )
         }
 
@@ -318,11 +318,13 @@ fun BotsScreen(
                     listOf(
                         "Import Python Bot" to "Python 3.13 script in the isolated runtime companion.",
                         "Create Native Kotlin Bot" to "Built-in module: join approver, clean copy, queue poster, keyword responder.",
-                        "Create Channel Forwarder" to "Forwards new channel posts as your logged-in account, e.g. into your queue poster bot."
+                        "Create Channel Forwarder" to "Forwards new channel posts as your logged-in account, e.g. into your queue poster bot.",
+                        "Create Saved Messages Sharer" to "Shares files or media from your Telegram Saved Messages to a group or channel."
                     ).forEach { (title, subtitle) ->
                         val icon = when {
                             title.startsWith("Import") -> Icons.Default.Code
                             title.contains("Forwarder") -> Icons.Default.Sync
+                            title.contains("Saved Messages") -> Icons.Default.Share
                             else -> Icons.Default.SmartToy
                         }
                         Card(
@@ -330,6 +332,7 @@ fun BotsScreen(
                                 val engine = when {
                                     title.startsWith("Import") -> BotEngineType.PYTHON_SCRIPT
                                     title.contains("Forwarder") -> BotEngineType.ACCOUNT_FORWARDER
+                                    title.contains("Saved Messages") -> BotEngineType.SAVED_MESSAGES_SHARER
                                     else -> BotEngineType.KOTLIN_NATIVE
                                 }
                                 showEngineChoice = false
@@ -428,6 +431,7 @@ private fun BotCard(
                         when (bot.engine) {
                             BotEngineType.PYTHON_SCRIPT -> ENGINE_PYTHON_LABEL
                             BotEngineType.ACCOUNT_FORWARDER -> "Channel Forwarder (your account)"
+                            BotEngineType.SAVED_MESSAGES_SHARER -> "Saved Messages Sharer (your account)"
                             BotEngineType.KOTLIN_NATIVE -> "$ENGINE_NATIVE_LABEL · ${moduleLabel(bot.nativeModule)}"
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -616,7 +620,28 @@ private fun BotEditorDialog(
     }
 
     var fwdCfg by remember {
-        mutableStateOf(NativeModules.decodeOr(bot.moduleConfigJson, ForwarderConfig.serializer(), ForwarderConfig()))
+        val defaults = if (bot.engine == BotEngineType.SAVED_MESSAGES_SHARER) {
+            ForwarderConfig(
+                sources = listOf("me"),
+                documentsOnly = true,
+                mediaOnly = true,
+                dropAuthor = true
+            )
+        } else {
+            ForwarderConfig()
+        }
+        val decoded = if (isNew && bot.moduleConfigJson == "{}") {
+            defaults
+        } else {
+            NativeModules.decodeOr(bot.moduleConfigJson, ForwarderConfig.serializer(), defaults)
+        }
+        mutableStateOf(
+            if (bot.engine == BotEngineType.SAVED_MESSAGES_SHARER && decoded.sources.isEmpty()) {
+                decoded.copy(sources = listOf("me"))
+            } else {
+                decoded
+            }
+        )
     }
     val fwdAccounts = remember { ConfigStore(ctx).loadConfig().accounts }
 
@@ -681,6 +706,17 @@ private fun BotEditorDialog(
                 autoRestartOnCrash = autoRestart,
                 runWindow = runWindow
             )
+            BotEngineType.SAVED_MESSAGES_SHARER -> bot.copy(
+                name = name.trim().ifBlank { "Saved Messages Sharer" },
+                botToken = "",
+                moduleConfigJson = NativeModules.encode(
+                    ForwarderConfig.serializer(),
+                    fwdCfg.copy(sources = listOf("me"))
+                ),
+                autoStartOnBoot = autoStart,
+                autoRestartOnCrash = autoRestart,
+                runWindow = runWindow
+            )
             BotEngineType.KOTLIN_NATIVE -> bot.copy(
                 name = name.trim().ifBlank { moduleLabel(module) },
                 botToken = token.trim(),
@@ -711,6 +747,7 @@ private fun BotEditorDialog(
                     when (bot.engine) {
                         BotEngineType.PYTHON_SCRIPT -> "Import Python Bot"
                         BotEngineType.ACCOUNT_FORWARDER -> "New Channel Forwarder"
+                        BotEngineType.SAVED_MESSAGES_SHARER -> "New Saved Messages Sharer"
                         BotEngineType.KOTLIN_NATIVE -> "New Kotlin Bot"
                     }
                 } else {
@@ -752,6 +789,9 @@ private fun BotEditorDialog(
                         }
                         BotEngineType.ACCOUNT_FORWARDER -> item {
                             ForwarderEditorFields(fwdAccounts, fwdCfg) { fwdCfg = it }
+                        }
+                        BotEngineType.SAVED_MESSAGES_SHARER -> item {
+                            SavedMessagesSharerEditorFields(fwdAccounts, fwdCfg) { fwdCfg = it }
                         }
                         BotEngineType.KOTLIN_NATIVE -> item {
                             NativeBotEditorFields(

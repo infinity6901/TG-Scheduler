@@ -16,8 +16,10 @@ class ForwarderModelsTest {
         links: List<String> = emptyList(),
         buttonUrls: List<String> = emptyList(),
         buttonLabels: List<String> = emptyList(),
-        fwd: Boolean = false
-    ) = FwdMessageInfo(media, photo, text, links, buttonUrls, buttonLabels, fwd)
+        fwd: Boolean = false,
+        doc: Boolean = false,
+        fileNames: List<String> = emptyList()
+    ) = FwdMessageInfo(media, photo, text, links, buttonUrls, buttonLabels, fwd, doc, fileNames)
 
     private val src = FwdSource("mychan", -1001234567890L)
 
@@ -35,6 +37,42 @@ class ForwarderModelsTest {
     @Test
     fun photosOnlySkipsVideos() {
         assertEquals("not a photo", ForwardFilter.skipReason(info(photo = false), ForwarderConfig(photosOnly = true)))
+    }
+
+    @Test
+    fun documentsOnlySkipsNonDocuments() {
+        assertEquals("not a document", ForwardFilter.skipReason(info(doc = false), ForwarderConfig(documentsOnly = true)))
+        assertNull(ForwardFilter.skipReason(info(photo = false, doc = true, fileNames = listOf("guide.pdf")), ForwarderConfig(documentsOnly = true)))
+    }
+
+    @Test
+    fun fileExtensionsFilterIsCaseInsensitiveAndHandlesLeadingDots() {
+        val cfg = ForwarderConfig(documentsOnly = true, fileExtensions = listOf("pdf", ".ZIP"))
+        assertNull(ForwardFilter.skipReason(info(doc = true, fileNames = listOf("Notes.PDF")), cfg))
+        assertNull(ForwardFilter.skipReason(info(doc = true, fileNames = listOf("pack.zip")), cfg))
+        assertEquals("file extension mismatch", ForwardFilter.skipReason(info(doc = true, fileNames = listOf("clip.mp4")), cfg))
+        assertEquals("file extension mismatch", ForwardFilter.skipReason(info(doc = true, fileNames = emptyList()), cfg))
+    }
+
+    @Test
+    fun requireTagsMatchesAnyTagCaseInsensitively() {
+        val cfg = ForwarderConfig(requireTags = listOf("#Share", "#files"))
+        assertNull(ForwardFilter.skipReason(info(text = "Here is the build #share"), cfg))
+        assertNull(ForwardFilter.skipReason(info(text = "#FILES archive"), cfg))
+        assertEquals("missing required tag", ForwardFilter.skipReason(info(text = "private note"), cfg))
+    }
+
+    @Test
+    fun albumCombinesDocumentsAndFileNames() {
+        val combined = ForwardFilter.combine(
+            listOf(
+                info(doc = false, text = "#share"),
+                info(doc = true, fileNames = listOf("chapter1.cbz"))
+            )
+        )
+        assertTrue(combined.isDocument)
+        assertEquals(listOf("chapter1.cbz"), combined.fileNames)
+        assertNull(ForwardFilter.skipReason(combined, ForwarderConfig(documentsOnly = true, requireTags = listOf("#share"), fileExtensions = listOf("cbz"))))
     }
 
     @Test

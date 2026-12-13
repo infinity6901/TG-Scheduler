@@ -54,7 +54,7 @@ object BotManager {
         when (bot.engine) {
             BotEngineType.PYTHON_SCRIPT -> PythonBotRunner(bot.id)
             BotEngineType.KOTLIN_NATIVE -> NativeBotRunner(bot.id)
-            BotEngineType.ACCOUNT_FORWARDER -> AccountForwarderRunner(bot.id)
+            BotEngineType.ACCOUNT_FORWARDER, BotEngineType.SAVED_MESSAGES_SHARER -> AccountForwarderRunner(bot.id)
         }
     }
 
@@ -182,7 +182,7 @@ object BotManager {
                     else -> true
                 }
             }
-            BotEngineType.ACCOUNT_FORWARDER -> true
+            BotEngineType.ACCOUNT_FORWARDER, BotEngineType.SAVED_MESSAGES_SHARER -> true
         }
     }
 

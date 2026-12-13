@@ -9,7 +9,10 @@ enum class BotEngineType {
     KOTLIN_NATIVE,
 
     /** Forwards channel posts as the user's own logged-in Telegram account (TDLib). */
-    ACCOUNT_FORWARDER
+    ACCOUNT_FORWARDER,
+
+    /** Shares files/media from the user's own Saved Messages chat to groups or channels (TDLib). */
+    SAVED_MESSAGES_SHARER
 }
 
 @Serializable

@@ -74,6 +74,20 @@ class ForwarderSettingsTest {
     }
 
     @Test
+    fun documentsOnlyRequireTagsAndFileExtsRoundTrip() {
+        assertEquals("on", ok("documents_only", "yes"))
+        assertEquals("#share,#files", ok("require_tags", "#Share #FILES"))
+        assertEquals("pdf,zip", ok("file_exts", "PDF, zip"))
+        val eff = ForwarderSettings.effective(
+            base,
+            mapOf("documents_only" to "on", "require_tags" to "#share,#files", "file_exts" to "pdf,zip")
+        )
+        assertEquals(true, eff.documentsOnly)
+        assertEquals(listOf("#share", "#files"), eff.requireTags)
+        assertEquals(listOf("pdf", "zip"), eff.fileExtensions)
+    }
+
+    @Test
     fun everyKeyHasADisplayValue() {
         ForwarderSettings.KEYS.forEach { assertTrue(it, ForwarderSettings.display(base, it).isNotEmpty()) }
     }

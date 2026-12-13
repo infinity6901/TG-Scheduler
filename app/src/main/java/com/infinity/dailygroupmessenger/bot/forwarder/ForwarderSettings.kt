@@ -7,20 +7,20 @@ package com.infinity.dailygroupmessenger.bot.forwarder
 object ForwarderSettings {
 
     val KEYS: List<String> = listOf(
-        "media_only", "photos_only", "skip_forwards", "skip_links", "skip_buttons", "drop_author", "dry_run",
+        "media_only", "photos_only", "documents_only", "skip_forwards", "skip_links", "skip_buttons", "drop_author", "dry_run",
         "max_caption_len", "forward_delay", "backfill_delay", "joins_delay",
-        "skip_words", "allow_links", "sources", "target", "extra_targets", "joins_channel"
+        "require_tags", "file_exts", "skip_words", "allow_links", "sources", "target", "extra_targets", "joins_channel"
     )
 
     /** These need the forwarder to reconnect before they take effect. */
     val RESTART_KEYS: Set<String> = setOf("sources", "target", "extra_targets")
 
-    private val BOOLS = setOf("media_only", "photos_only", "skip_forwards", "skip_links", "skip_buttons", "drop_author", "dry_run")
+    private val BOOLS = setOf("media_only", "photos_only", "documents_only", "skip_forwards", "skip_links", "skip_buttons", "drop_author", "dry_run")
     private val INT_MIN = mapOf(
         "max_caption_len" to 0, "forward_delay" to 0, "backfill_delay" to 0, "joins_delay" to 1
     )
-    private val LISTS = setOf("skip_words", "allow_links", "sources", "extra_targets")
-    private val LOWERCASE_LISTS = setOf("skip_words", "allow_links")
+    private val LISTS = setOf("require_tags", "file_exts", "skip_words", "allow_links", "sources", "extra_targets")
+    private val LOWERCASE_LISTS = setOf("require_tags", "file_exts", "skip_words", "allow_links")
 
     sealed class Parsed {
         /** [value] is the canonical text stored as the override. */
@@ -84,6 +84,8 @@ object ForwarderSettings {
     }
 
     private fun listValue(cfg: ForwarderConfig, key: String): List<String> = when (key) {
+        "require_tags" -> cfg.requireTags
+        "file_exts" -> cfg.fileExtensions
         "skip_words" -> cfg.skipWords
         "allow_links" -> cfg.allowLinks
         "sources" -> cfg.sources
@@ -97,6 +99,7 @@ object ForwarderSettings {
     fun apply(cfg: ForwarderConfig, key: String, value: String): ForwarderConfig = when (key) {
         "media_only" -> cfg.copy(mediaOnly = value == "on")
         "photos_only" -> cfg.copy(photosOnly = value == "on")
+        "documents_only" -> cfg.copy(documentsOnly = value == "on")
         "skip_forwards" -> cfg.copy(skipForwards = value == "on")
         "skip_links" -> cfg.copy(skipLinks = value == "on")
         "skip_buttons" -> cfg.copy(skipButtons = value == "on")
@@ -106,6 +109,8 @@ object ForwarderSettings {
         "forward_delay" -> cfg.copy(forwardDelaySec = value.toIntOrNull() ?: cfg.forwardDelaySec)
         "backfill_delay" -> cfg.copy(backfillDelaySec = value.toIntOrNull() ?: cfg.backfillDelaySec)
         "joins_delay" -> cfg.copy(joinsDelaySec = value.toIntOrNull() ?: cfg.joinsDelaySec)
+        "require_tags" -> cfg.copy(requireTags = toList(value))
+        "file_exts" -> cfg.copy(fileExtensions = toList(value))
         "skip_words" -> cfg.copy(skipWords = toList(value))
         "allow_links" -> cfg.copy(allowLinks = toList(value))
         "sources" -> toList(value).takeIf { it.isNotEmpty() }?.let { cfg.copy(sources = it) } ?: cfg
@@ -122,6 +127,7 @@ object ForwarderSettings {
     fun display(cfg: ForwarderConfig, key: String): String = when (key) {
         "media_only" -> onOff(cfg.mediaOnly)
         "photos_only" -> onOff(cfg.photosOnly)
+        "documents_only" -> onOff(cfg.documentsOnly)
         "skip_forwards" -> onOff(cfg.skipForwards)
         "skip_links" -> onOff(cfg.skipLinks)
         "skip_buttons" -> onOff(cfg.skipButtons)
@@ -131,6 +137,8 @@ object ForwarderSettings {
         "forward_delay" -> cfg.forwardDelaySec.toString()
         "backfill_delay" -> cfg.backfillDelaySec.toString()
         "joins_delay" -> cfg.joinsDelaySec.toString()
+        "require_tags" -> listText(cfg.requireTags)
+        "file_exts" -> listText(cfg.fileExtensions)
         "skip_words" -> listText(cfg.skipWords)
         "allow_links" -> listText(cfg.allowLinks)
         "sources" -> listText(cfg.sources)

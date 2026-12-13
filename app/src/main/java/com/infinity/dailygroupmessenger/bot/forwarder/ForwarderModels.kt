@@ -15,6 +15,12 @@ data class ForwarderConfig(
     val extraTargets: List<String> = emptyList(),
     val mediaOnly: Boolean = true,
     val photosOnly: Boolean = false,
+    /** Only forward file/document attachments (skips compressed photos, videos, text, etc.). */
+    val documentsOnly: Boolean = false,
+    /** Only forward posts whose caption/text contains at least one of these tags/words (case-insensitive); empty = any. */
+    val requireTags: List<String> = emptyList(),
+    /** Only forward documents whose filename ends with one of these extensions (e.g. `pdf`, `.zip`); empty = any. */
+    val fileExtensions: List<String> = emptyList(),
     val skipForwards: Boolean = false,
     val skipLinks: Boolean = false,
     val skipButtons: Boolean = false,
@@ -50,7 +56,10 @@ data class FwdMessageInfo(
     /** Targets of inline URL buttons. */
     val buttonUrls: List<String> = emptyList(),
     val buttonLabels: List<String> = emptyList(),
-    val isForward: Boolean = false
+    val isForward: Boolean = false,
+    val isDocument: Boolean = false,
+    /** Document filenames attached to this message (or album). */
+    val fileNames: List<String> = emptyList()
 )
 
 /** The source channel a post came from, so links back to it are never treated as promotion. */
@@ -61,6 +70,7 @@ object ForwardFilter {
     /** Returns why a post must be skipped, or null when it should be forwarded. */
     fun skipReason(info: FwdMessageInfo, cfg: ForwarderConfig, source: FwdSource = FwdSource()): String? {
         val simple: String? = when {
+            cfg.documentsOnly && !info.isDocument -> "not a document"
             cfg.photosOnly && !info.isPhoto -> "not a photo"
             cfg.mediaOnly && !info.hasMedia -> "not media"
             cfg.skipForwards && info.isForward -> "forwarded post"
@@ -68,7 +78,30 @@ object ForwardFilter {
                 "caption too long (${info.text.length}>${cfg.maxCaptionLen})"
             else -> null
         }
-        return simple ?: skipWordReason(info, cfg) ?: linkReason(info, cfg, source)
+        return simple
+            ?: fileExtensionReason(info, cfg)
+            ?: requireTagReason(info, cfg)
+            ?: skipWordReason(info, cfg)
+            ?: linkReason(info, cfg, source)
+    }
+
+    private fun fileExtensionReason(info: FwdMessageInfo, cfg: ForwarderConfig): String? {
+        val exts = cfg.fileExtensions.map { it.trim().lowercase().trimStart('.') }
+            .filter { it.isNotEmpty() }
+            .map { ".$it" }
+        if (exts.isEmpty()) return null
+        val matched = info.fileNames.any { name ->
+            val low = name.trim().lowercase()
+            exts.any { low.endsWith(it) }
+        }
+        return if (matched) null else "file extension mismatch"
+    }
+
+    private fun requireTagReason(info: FwdMessageInfo, cfg: ForwarderConfig): String? {
+        val tags = cfg.requireTags.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        if (tags.isEmpty()) return null
+        val low = info.text.lowercase()
+        return if (tags.any { low.contains(it) }) null else "missing required tag"
     }
 
     private fun skipWordReason(info: FwdMessageInfo, cfg: ForwarderConfig): String? {
@@ -98,7 +131,9 @@ object ForwardFilter {
         links = items.flatMap { it.links },
         buttonUrls = items.flatMap { it.buttonUrls },
         buttonLabels = items.flatMap { it.buttonLabels },
-        isForward = items.any { it.isForward }
+        isForward = items.any { it.isForward },
+        isDocument = items.any { it.isDocument },
+        fileNames = items.flatMap { it.fileNames }
     )
 
     private val URL_RE = Regex("""(?:https?://|t\.me/|telegram\.me/)[^\s<>"']+""", RegexOption.IGNORE_CASE)

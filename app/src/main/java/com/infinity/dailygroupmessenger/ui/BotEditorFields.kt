@@ -191,7 +191,8 @@ internal fun ForwarderEditorFields(
     ListTextField(
         values = config.sources,
         onValues = { onConfigChange(config.copy(sources = it)) },
-        label = "Source channels (@name or id)",
+        label = "Source channels (@name, id, or 'me')",
+        hint = "One per line or separated by commas. Use 'me' or 'saved' for Saved Messages.",
         splitOnSpaces = true
     )
     OutlinedTextField(
@@ -211,12 +212,27 @@ internal fun ForwarderEditorFields(
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Toggle(config.mediaOnly, "Media only") { onConfigChange(config.copy(mediaOnly = it)) }
         Toggle(config.photosOnly, "Photos only") { onConfigChange(config.copy(photosOnly = it)) }
+        Toggle(config.documentsOnly, "Documents only") { onConfigChange(config.copy(documentsOnly = it)) }
         Toggle(config.skipForwards, "Skip forwarded") { onConfigChange(config.copy(skipForwards = it)) }
         Toggle(config.skipLinks, "Skip links") { onConfigChange(config.copy(skipLinks = it)) }
         Toggle(config.skipButtons, "Skip buttons") { onConfigChange(config.copy(skipButtons = it)) }
         Toggle(config.dropAuthor, "No forward header") { onConfigChange(config.copy(dropAuthor = it)) }
         Toggle(config.dryRun, "Dry run") { onConfigChange(config.copy(dryRun = it)) }
     }
+    ListTextField(
+        values = config.requireTags,
+        onValues = { onConfigChange(config.copy(requireTags = it)) },
+        label = "Required tags (optional)",
+        hint = "Only forward posts whose caption contains at least one tag, e.g. #share",
+        splitOnSpaces = true
+    )
+    ListTextField(
+        values = config.fileExtensions,
+        onValues = { onConfigChange(config.copy(fileExtensions = it)) },
+        label = "File extensions (optional)",
+        hint = "Only forward documents ending with these extensions, e.g. pdf, zip, apk",
+        splitOnSpaces = true
+    )
     ListTextField(
         values = config.skipWords,
         onValues = { onConfigChange(config.copy(skipWords = it)) },
@@ -255,6 +271,85 @@ internal fun ForwarderEditorFields(
     )
     IntField(config.joinsDelaySec, "Seconds between approvals") {
         onConfigChange(config.copy(joinsDelaySec = it.coerceIn(1, 600)))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SavedMessagesSharerEditorFields(
+    accounts: List<com.infinity.dailygroupmessenger.model.AccountConfig>,
+    config: ForwarderConfig,
+    onConfigChange: (ForwarderConfig) -> Unit
+) {
+    Text(
+        "Watches your Telegram Saved Messages as your logged-in account and automatically shares matching " +
+            "files or media to your target group(s) or channel(s). While a daily send or login needs the " +
+            "account, it pauses and then catches up.",
+        style = MaterialTheme.typography.bodySmall
+    )
+    Text("Account", fontWeight = FontWeight.SemiBold)
+    if (accounts.isEmpty()) {
+        Text("No accounts yet: add and log in one in the Schedule tab.", style = MaterialTheme.typography.bodySmall)
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        accounts.forEach { account ->
+            FilterChip(
+                selected = config.accountId == account.id,
+                onClick = { onConfigChange(config.copy(accountId = account.id)) },
+                label = { Text(account.name.ifBlank { account.id.take(6) } + if (account.authorized) "" else " (not logged in)") }
+            )
+        }
+    }
+    OutlinedTextField(
+        value = config.target,
+        onValueChange = { onConfigChange(config.copy(target = it.trim())) },
+        label = { Text("Target group or channel (@name or id)") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth()
+    )
+    ListTextField(
+        values = config.extraTargets,
+        onValues = { onConfigChange(config.copy(extraTargets = it)) },
+        label = "Also share to (optional)",
+        hint = "More groups or channels, one per line or separated by commas",
+        splitOnSpaces = true
+    )
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Toggle(config.documentsOnly, "Documents only") { onConfigChange(config.copy(documentsOnly = it)) }
+        Toggle(config.mediaOnly, "Media only") { onConfigChange(config.copy(mediaOnly = it)) }
+        Toggle(config.photosOnly, "Photos only") { onConfigChange(config.copy(photosOnly = it)) }
+        Toggle(config.dropAuthor, "No forward header") { onConfigChange(config.copy(dropAuthor = it)) }
+        Toggle(config.dryRun, "Dry run") { onConfigChange(config.copy(dryRun = it)) }
+    }
+    ListTextField(
+        values = config.requireTags,
+        onValues = { onConfigChange(config.copy(requireTags = it)) },
+        label = "Required tags (optional)",
+        hint = "Only share items whose caption contains at least one tag, e.g. #share. Blank = share all.",
+        splitOnSpaces = true
+    )
+    ListTextField(
+        values = config.fileExtensions,
+        onValues = { onConfigChange(config.copy(fileExtensions = it)) },
+        label = "File extensions (optional)",
+        hint = "Only share documents ending with these extensions, e.g. pdf, zip, apk. Blank = any file.",
+        splitOnSpaces = true
+    )
+    ListTextField(
+        values = config.skipWords,
+        onValues = { onConfigChange(config.copy(skipWords = it)) },
+        label = "Skip posts containing (optional)"
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IntField(config.forwardDelaySec, "Delay (s)", Modifier.weight(1f)) {
+            onConfigChange(config.copy(forwardDelaySec = it.coerceIn(0, 600)))
+        }
+        IntField(config.backfillOnStart, "Backfill last N", Modifier.weight(1f)) {
+            onConfigChange(config.copy(backfillOnStart = it.coerceIn(0, 500)))
+        }
+    }
+    IntField(config.backfillDelaySec, "Backfill delay (s)") {
+        onConfigChange(config.copy(backfillDelaySec = it.coerceIn(0, 600)))
     }
 }
 

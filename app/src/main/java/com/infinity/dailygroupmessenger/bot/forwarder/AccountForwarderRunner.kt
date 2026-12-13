@@ -3,6 +3,7 @@ package com.infinity.dailygroupmessenger.bot.forwarder
 import android.content.Context
 import com.infinity.dailygroupmessenger.bot.data.TargetList
 import com.infinity.dailygroupmessenger.bot.model.BotConfig
+import com.infinity.dailygroupmessenger.bot.model.BotEngineType
 import com.infinity.dailygroupmessenger.bot.model.BotRunState
 import com.infinity.dailygroupmessenger.bot.model.BotStatus
 import com.infinity.dailygroupmessenger.bot.runtime.BotRunner
@@ -125,11 +126,16 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         if (scope != null) return
         log = onLog
         val ctx = context ?: throw IllegalArgumentException("Android context is required")
-        val cfg = runCatching { json.decodeFromString(ForwarderConfig.serializer(), config.moduleConfigJson) }
+        val decoded = runCatching { json.decodeFromString(ForwarderConfig.serializer(), config.moduleConfigJson) }
             .getOrElse { throw IllegalArgumentException("Forwarder settings are unreadable: ${it.message}") }
+        val cfg = if (config.engine == BotEngineType.SAVED_MESSAGES_SHARER && decoded.sources.isEmpty()) {
+            decoded.copy(sources = listOf("me"))
+        } else {
+            decoded
+        }
         require(cfg.accountId.isNotBlank()) { "Choose the account to forward with" }
         require(cfg.sources.isNotEmpty()) { "Add at least one source channel" }
-        require(cfg.target.isNotBlank()) { "Set the target (e.g. your queue poster bot)" }
+        require(cfg.target.isNotBlank()) { "Set the target (e.g. your group, channel, or bot)" }
 
         baseConfig = cfg
         settingsPath = File(workDir, "forwarder_settings.json").also { it.parentFile?.mkdirs() }
@@ -263,9 +269,17 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         return out
     }
 
+    private fun isSavedMessagesRef(ref: String): Boolean =
+        ref.trim().lowercase() in setOf("me", "saved", "saved_messages")
+
     private suspend fun resolveChat(session: TdAccountSession, raw: String): Long? {
         val ref = raw.trim()
         if (ref.isEmpty()) return null
+        if (isSavedMessagesRef(ref)) {
+            val me = session.sendRequest(TdApi.GetMe()) as? TdApi.User ?: return null
+            val chat = session.sendRequest(TdApi.CreatePrivateChat(me.id, false)) as? TdApi.Chat
+            return chat?.id
+        }
         val numeric = ref.toLongOrNull()
         val res = if (numeric != null) {
             session.sendRequest(TdApi.GetChat(numeric))
@@ -1049,6 +1063,8 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         val content = m.content
         val hasMedia: Boolean
         val isPhoto: Boolean
+        var isDocument = false
+        var fileName: String? = null
         val formatted: TdApi.FormattedText?
         when (content) {
             is TdApi.MessagePhoto -> { hasMedia = true; isPhoto = true; formatted = content.caption }
@@ -1058,6 +1074,8 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
             is TdApi.MessageDocument -> {
                 hasMedia = true
                 isPhoto = content.document.mimeType.startsWith("image/")
+                isDocument = true
+                fileName = content.document.fileName
                 formatted = content.caption
             }
             is TdApi.MessageText -> { hasMedia = false; isPhoto = false; formatted = content.text }
@@ -1073,7 +1091,9 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
             links = ForwardFilter.linksInText(text) + hiddenLinks,
             buttonUrls = buttons.mapNotNull { buttonUrl(it.type) },
             buttonLabels = buttons.map { it.text },
-            isForward = m.forwardInfo != null
+            isForward = m.forwardInfo != null,
+            isDocument = isDocument,
+            fileNames = listOfNotNull(fileName?.takeIf { it.isNotBlank() })
         )
     }
 
@@ -1085,6 +1105,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
 
     /** The public @username of a source channel, from the configured reference or, for ids, from TDLib. */
     private suspend fun usernameOf(session: TdAccountSession, chatId: Long, ref: String): String {
+        if (isSavedMessagesRef(ref)) return ""
         val typed = ref.trim().replace(TME_PREFIX, "").removePrefix("@").trim('/')
         if (typed.isNotEmpty() && typed.toLongOrNull() == null) return typed
         val chat = session.sendRequest(TdApi.GetChat(chatId)) as? TdApi.Chat ?: return ""

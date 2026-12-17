@@ -44,7 +44,9 @@ internal fun PythonScriptEditorFields(
     onToggleSecrets: () -> Unit,
     onPickScript: () -> Unit,
     onPickHelper: () -> Unit,
-    onPickEnv: () -> Unit
+    onPickEnv: () -> Unit,
+    token: String = "",
+    onTokenChange: (String) -> Unit = {}
 ) {
     Text(
         "Python runs in a separate companion app with no Android permissions, so it cannot read scheduler app files. " +
@@ -68,6 +70,15 @@ internal fun PythonScriptEditorFields(
         OutlinedButton(onClick = onPickScript) { Text("Import .py") }
     }
     OutlinedButton(onClick = onPickHelper) { Text("Import helper into extra/") }
+    OutlinedTextField(
+        value = token,
+        onValueChange = onTokenChange,
+        label = { Text("Bot token (optional, enables bot_runtime.telegram)") },
+        supportingText = { Text("Stays in the scheduler app; never copied into the Python runtime.") },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        modifier = Modifier.fillMaxWidth()
+    )
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Environment", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         TextButton(onClick = onToggleSecrets) { Text(if (showSecrets) "Hide secrets" else "Show secrets") }
@@ -137,6 +148,10 @@ private fun QueuePosterFields(config: QueuePosterConfig, onChange: (QueuePosterC
     OutlinedTextField(
         value = config.extraHashtags, onValueChange = { onChange(config.copy(extraHashtags = it)) },
         label = { Text("Extra hashtags for every post") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+    )
+    OutlinedTextField(
+        value = config.forwarderBotId, onValueChange = { onChange(config.copy(forwarderBotId = it.trim())) },
+        label = { Text("Forwarder bot id for /fwd (only if several run)") }, singleLine = true, modifier = Modifier.fillMaxWidth()
     )
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Shuffle queue order", modifier = Modifier.weight(1f))

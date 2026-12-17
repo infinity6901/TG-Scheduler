@@ -18,7 +18,14 @@ data class QueuedPost(
     val media: List<MediaRef> = emptyList(),
     val caption: String = "",
     val tags: List<String> = emptyList(),
-    val keys: List<String> = emptyList()
+    val keys: List<String> = emptyList(),
+    /**
+     * Delivery progress of a media post: target chat id -> number of planned chunks already delivered there.
+     * Persisted with the item so a retry after a partial failure (or a crash) resumes instead of re-sending.
+     */
+    val sentChunks: Map<String, Int> = emptyMap(),
+    /** How many times a partially delivered post was handed back after a transient failure. */
+    val partialRetries: Int = 0
 )
 
 @Serializable
@@ -37,15 +44,39 @@ data class QueueStats(
     val queuedSingles: Int,
     val posted: Int,
     val failed: Int,
-    val seenKeys: Int
+    val seenKeys: Int,
+    val maxPending: Int = PostQueue.DEFAULT_MAX_PENDING,
+    val persistFailed: Boolean = false
 )
+
+/** Outcome of [PostQueue.enqueueResult]. */
+enum class EnqueueResult { ADDED, DUPLICATE, FULL, PERSIST_FAILED }
 
 /**
  * Small JSON-file-backed queue for the Scheduled Queue Poster. Besides the pending posts it keeps a
  * failed list (items Telegram rejected) and a set of dedupe keys so the same media is never queued
  * twice. The file is read in either the current format or the older plain list of posts.
  */
-class PostQueue(private val file: File) {
+class PostQueue(
+    private val file: File,
+    private val maxPending: Int = DEFAULT_MAX_PENDING,
+    private val maxSeenKeys: Int = DEFAULT_MAX_SEEN_KEYS
+) {
+
+    /** Set when the queue file could not be read; it was preserved under this name and the queue started empty. */
+    @Volatile
+    var corruptBackupPath: String? = null
+        private set
+
+    /** True when the last write to disk failed: the in-memory state is ahead of the file. */
+    @Volatile
+    var persistFailed: Boolean = false
+        private set
+
+    /** Last persistence problem for admin-visible logging. */
+    @Volatile
+    var lastPersistError: String? = null
+        private set
 
     private val json = Json { ignoreUnknownKeys = true }
     private val listSerializer = ListSerializer(QueuedPost.serializer())
@@ -68,21 +99,62 @@ class PostQueue(private val file: File) {
     @Synchronized
     fun size(): Int = posts.size
 
+    /** Adds [post] without a dedupe check. Returns false when the queue is full or the write to disk failed. */
     @Synchronized
-    fun add(post: QueuedPost) {
+    fun add(post: QueuedPost): Boolean {
+        if (posts.size >= maxPending) return false
         posts.add(post)
-        post.keys.forEach { seenKeys.add(it) }
-        persist()
+        val newKeys = post.keys.filter { seenKeys.add(it) }
+        if (!persist()) {
+            posts.remove(post)
+            seenKeys.removeAll(newKeys.toSet())
+            return false
+        }
+        trimSeenKeys()
+        return true
     }
 
     /** Adds [post] unless one of its dedupe keys was already queued or posted. Returns whether it was added. */
     @Synchronized
-    fun enqueue(post: QueuedPost): Boolean {
-        if (post.keys.any { it in seenKeys }) return false
+    fun enqueue(post: QueuedPost): Boolean = enqueueResult(post) == EnqueueResult.ADDED
+
+    /** Like [enqueue] but says why nothing was added (duplicate, queue full, or the write failed). */
+    @Synchronized
+    fun enqueueResult(post: QueuedPost): EnqueueResult {
+        if (post.keys.any { it in seenKeys }) return EnqueueResult.DUPLICATE
+        if (posts.size >= maxPending) return EnqueueResult.FULL
         posts.add(post)
         post.keys.forEach { seenKeys.add(it) }
+        if (!persist()) {
+            posts.remove(post)
+            post.keys.forEach { seenKeys.remove(it) }
+            return EnqueueResult.PERSIST_FAILED
+        }
+        trimSeenKeys()
+        return EnqueueResult.ADDED
+    }
+
+    /** Keeps the dedupe set bounded: the oldest keys (insertion order) are forgotten first. */
+    private fun trimSeenKeys() {
+        if (seenKeys.size <= maxSeenKeys) return
+        val it = seenKeys.iterator()
+        while (seenKeys.size > maxSeenKeys && it.hasNext()) {
+            it.next()
+            it.remove()
+        }
         persist()
-        return true
+    }
+
+    /**
+     * Replaces the in-flight [old] post by [updated] (e.g. with new delivery progress) and persists it, so a
+     * crash resumes from the recorded progress. Returns the post to use from now on.
+     */
+    @Synchronized
+    fun updateInflight(old: QueuedPost, updated: QueuedPost): QueuedPost {
+        val i = inflight.indexOf(old)
+        if (i >= 0) inflight[i] = updated else inflight.add(updated)
+        persist()
+        return updated
     }
 
     @Synchronized
@@ -127,11 +199,13 @@ class PostQueue(private val file: File) {
 
     @Synchronized
     fun requeueFailed(): Int {
-        val n = failed.size
-        posts.addAll(failed)
-        failed.clear()
+        // Respect the cap: whatever does not fit stays in the failed list.
+        val room = (maxPending - posts.size).coerceAtLeast(0)
+        val moving = failed.take(room)
+        posts.addAll(moving)
+        repeat(moving.size) { failed.removeAt(0) }
         persist()
-        return n
+        return moving.size
     }
 
     /** Removes queued posts and forgets their dedupe keys so they can be queued again. */
@@ -147,21 +221,29 @@ class PostQueue(private val file: File) {
     @Synchronized
     fun stats(): QueueStats {
         val albums = posts.count { it.mediaGroupId != null }
-        return QueueStats(posts.size, albums, posts.size - albums, posted, failed.size, seenKeys.size)
+        return QueueStats(posts.size, albums, posts.size - albums, posted, failed.size, seenKeys.size, maxPending, persistFailed)
     }
 
-    private fun load(): QueueState = runCatching {
-        if (!file.exists()) {
-            QueueState()
-        } else {
+    private fun load(): QueueState {
+        if (!file.exists()) return QueueState()
+        return try {
             val raw = file.readText()
             if (raw.trimStart().startsWith("[")) QueueState(posts = json.decodeFromString(listSerializer, raw))
             else json.decodeFromString(QueueState.serializer(), raw)
+        } catch (e: Exception) {
+            // Never silently discard a queue we could not read: keep the bytes for manual recovery.
+            val backup = File(file.parentFile, file.name + ".corrupt-" + System.currentTimeMillis())
+            val moved = runCatching { file.renameTo(backup) }.getOrDefault(false)
+            corruptBackupPath = if (moved) backup.path else file.path
+            lastPersistError = "Queue file unreadable (${e.message}); " +
+                (if (moved) "preserved as ${backup.name}" else "could not be moved aside") + ", starting empty."
+            QueueState()
         }
-    }.getOrDefault(QueueState())
+    }
 
-    private fun persist() {
-        runCatching {
+    /** Atomically writes the state (temp file + rename). Returns false (and sets [persistFailed]) on failure. */
+    private fun persist(): Boolean {
+        return try {
             file.parentFile?.mkdirs()
             val tmp = File(file.parentFile, file.name + ".tmp")
             tmp.writeText(
@@ -170,7 +252,26 @@ class PostQueue(private val file: File) {
                     QueueState(posts.toList(), failed.toList(), seenKeys.toList(), posted, inflight.toList())
                 )
             )
-            if (!tmp.renameTo(file)) file.writeText(tmp.readText())
+            try {
+                java.nio.file.Files.move(
+                    tmp.toPath(), file.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE
+                )
+            } catch (e: java.nio.file.AtomicMoveNotSupportedException) {
+                java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+            persistFailed = false
+            true
+        } catch (e: Exception) {
+            persistFailed = true
+            lastPersistError = "Could not save the queue: ${e.message}"
+            false
         }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_PENDING = 5_000
+        const val DEFAULT_MAX_SEEN_KEYS = 50_000
     }
 }

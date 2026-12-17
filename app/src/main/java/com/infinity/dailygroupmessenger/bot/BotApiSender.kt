@@ -1,5 +1,6 @@
 package com.infinity.dailygroupmessenger.bot
 
+import com.infinity.dailygroupmessenger.bot.runtime.TokenScrubber
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -21,6 +22,10 @@ data class BotSendResult(
 class BotApiSender {
     private val secureRandom = SecureRandom()
 
+    private companion object {
+        val TOKEN_FORMAT = Regex("""\d{1,20}:[A-Za-z0-9_-]{20,80}""")
+    }
+
     suspend fun sendToChats(
         token: String,
         chatIds: List<String>,
@@ -37,7 +42,7 @@ class BotApiSender {
         sentChats.forEachIndexed { index, chatId ->
             if (index > 0) {
                 val span = (maxDelaySec - minDelaySec).coerceAtLeast(0)
-                delay((minDelaySec * 1_000L) + secureRandom.nextInt(span + 1).toLong())
+                delay((minDelaySec + secureRandom.nextInt(span + 1)) * 1_000L)
             }
             val ok = try {
                 sendOne(token, chatId, message)
@@ -45,7 +50,7 @@ class BotApiSender {
                 true
             } catch (e: Exception) {
                 failed += 1
-                val reason = e.message ?: e.javaClass.simpleName
+                val reason = TokenScrubber.scrub(e.message ?: e.javaClass.simpleName)
                 errors.add("chat $chatId: $reason")
                 false
             }
@@ -71,7 +76,11 @@ class BotApiSender {
     }
 
     private suspend fun sendOnce(token: String, chatId: String, text: String, html: Boolean) {
-        val url = "https://api.telegram.org/bot${token}/sendMessage"
+        // Validate before building the URL: URI.create() echoes the whole URL (token included) in
+        // its exception message when the token has a stray space or newline.
+        val cleanToken = token.trim()
+        require(TOKEN_FORMAT.matches(cleanToken)) { "Bot token has an invalid format" }
+        val url = "https://api.telegram.org/bot${cleanToken}/sendMessage"
         val conn = URI.create(url).toURL().openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
         conn.connectTimeout = 15_000

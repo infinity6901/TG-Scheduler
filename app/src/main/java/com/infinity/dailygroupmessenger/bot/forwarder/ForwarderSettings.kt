@@ -12,14 +12,20 @@ object ForwarderSettings {
         "require_tags", "file_exts", "skip_words", "allow_links", "sources", "target", "extra_targets", "joins_channel"
     )
 
-    /** These need the forwarder to reconnect before they take effect. */
+    /**
+     * These need the forwarder to reconnect before they take effect. Everything else (including the joins_*
+     * keys, which are read through the effective config on each use) applies immediately.
+     */
     val RESTART_KEYS: Set<String> = setOf("sources", "target", "extra_targets")
 
     private val BOOLS = setOf("media_only", "photos_only", "documents_only", "skip_forwards", "skip_links", "skip_buttons", "drop_author", "backfill_all", "dry_run")
     private val INT_MIN = mapOf(
         "max_caption_len" to 0, "forward_delay" to 0, "backfill_delay" to 0, "joins_delay" to 1
     )
-    private val LISTS = setOf("require_tags", "file_exts", "skip_words", "allow_links", "sources", "extra_targets")
+    private val INT_MAX = mapOf(
+        "max_caption_len" to 100_000, "forward_delay" to 3_600, "backfill_delay" to 3_600, "joins_delay" to 3_600
+    )
+    private val LISTS =setOf("require_tags", "file_exts", "skip_words", "allow_links", "sources", "extra_targets")
     private val LOWERCASE_LISTS = setOf("require_tags", "file_exts", "skip_words", "allow_links")
 
     sealed class Parsed {
@@ -35,7 +41,7 @@ object ForwarderSettings {
         val text = raw.trim()
         return when (key) {
             in BOOLS -> parseBool(text)
-            in INT_MIN -> parseNumber(text, INT_MIN.getValue(key))
+            in INT_MIN -> parseNumber(text, INT_MIN.getValue(key), INT_MAX.getValue(key))
             in LISTS -> parseList(key, text, current)
             "target", "joins_channel" ->
                 if (text.isEmpty()) Parsed.Error("give a value") else Parsed.Ok(text)
@@ -49,8 +55,10 @@ object ForwarderSettings {
         else -> Parsed.Error("use on or off")
     }
 
-    private fun parseNumber(text: String, min: Int): Parsed {
-        val n = text.toDoubleOrNull() ?: return Parsed.Error("use a number of seconds or characters")
+    private fun parseNumber(text: String, min: Int, max: Int): Parsed {
+        val n = text.toDoubleOrNull()?.takeIf { it.isFinite() }
+            ?: return Parsed.Error("use a number of seconds or characters")
+        if (n > max) return Parsed.Error("must be at most $max")
         val whole = kotlin.math.ceil(n).toInt()
         return if (whole < min) Parsed.Error("must be at least $min") else Parsed.Ok(whole.toString())
     }

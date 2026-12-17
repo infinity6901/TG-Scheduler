@@ -50,6 +50,12 @@ class BotWorkerService : Service() {
             ?: LocalDate.now().toString()
         val manual = intent?.getBooleanExtra(DailyAlarmReceiver.EXTRA_MANUAL, false) ?: false
 
+        // Bridge the gap between the alarm and the job's own wake lock (config load, waiting for the
+        // account lock, TDLib start). Timed, so it can never leak.
+        (getSystemService(android.content.Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DailyGroupMessenger::StartupWakeLock")
+            .acquire(660_000L)
+
         ServiceCompat.startForeground(
             this,
             NOTIF_ID,
@@ -72,7 +78,7 @@ class BotWorkerService : Service() {
                 ConfigStore(applicationContext).appendLog("System", "Bot sender crashed: ${e.message}", "ERROR")
             } finally {
                 if (activeJobs.decrementAndGet() <= 0) {
-                    stopSelf()
+                    stopSelf(startId)
                 }
             }
         }
@@ -230,7 +236,7 @@ class BotWorkerService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "daily_messenger_runner"
+        private const val CHANNEL_ID = "daily_messenger_bot_runner"
         private const val NOTIF_ID = 4202
         private const val MAX_RETRIES = 3
         private const val RETRY_DELAY_MS = 15 * 60_000L

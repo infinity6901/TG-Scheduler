@@ -26,41 +26,73 @@ class BotStore(context: Context) {
     private val botsSerializer = ListSerializer(BotConfig.serializer())
     private val configFile: File get() = File(appContext.filesDir, CONFIG_FILE_NAME)
 
-    fun loadBots(): List<BotConfig> = runCatching {
-        val stored = SecretFiles.store.read(configFile)
-        if (stored == null) emptyList()
-        else {
-            val bots = json.decodeFromString(botsSerializer, stored.text).filter { BOT_ID_PATTERN.matches(it.id) }
-            if (stored.wasPlaintext) {
-                // Legacy plaintext bot list: re-save it encrypted and drop the old plaintext env files.
-                SecretFiles.store.write(configFile, stored.text)
-                bots.forEach { removeLegacyEnvFile(it.id) }
+    /**
+     * Non-null while the stored bot list could not be read. Writes are refused meanwhile (an empty
+     * list must never overwrite the real, merely unreadable, file); a timestamped copy of the file is
+     * kept. Call [acknowledgeResetAndAllowWrites] to accept the loss explicitly.
+     */
+    val loadFailure: String? get() = loadFailureMessage
+
+    fun acknowledgeResetAndAllowWrites() {
+        synchronized(LOCK) { loadFailureMessage = null }
+    }
+
+    fun loadBots(): List<BotConfig> = synchronized(LOCK) {
+        try {
+            val stored = SecretFiles.store.read(configFile)
+            if (stored == null) {
+                loadFailureMessage = null
+                emptyList()
+            } else {
+                val bots = json.decodeFromString(botsSerializer, stored.text).filter { BOT_ID_PATTERN.matches(it.id) }
+                if (stored.wasPlaintext) {
+                    // Legacy plaintext bot list: re-save it encrypted and drop the old plaintext env files.
+                    SecretFiles.store.write(configFile, stored.text)
+                    bots.forEach { removeLegacyEnvFile(it.id) }
+                }
+                loadFailureMessage = null
+                bots
             }
-            bots
+        } catch (e: Exception) {
+            if (loadFailureMessage == null) {
+                runCatching {
+                    configFile.copyTo(File(configFile.parentFile, "$CONFIG_FILE_NAME.corrupt-${System.currentTimeMillis()}"))
+                }
+            }
+            loadFailureMessage = "Saved bots could not be read (${e.javaClass.simpleName}); " +
+                "changes are not saved until you restore a backup or reset."
+            emptyList()
         }
-    }.getOrDefault(emptyList())
+    }
 
     fun saveBots(bots: List<BotConfig>) {
         require(bots.all { BOT_ID_PATTERN.matches(it.id) }) { INVALID_BOT_ID_MESSAGE }
-        SecretFiles.store.write(configFile, json.encodeToString(botsSerializer, bots))
+        synchronized(LOCK) {
+            if (loadFailureMessage == null) {
+                SecretFiles.store.write(configFile, json.encodeToString(botsSerializer, bots))
+            }
+        }
     }
 
-    fun addBot(bot: BotConfig): BotConfig {
+    fun addBot(bot: BotConfig): BotConfig = synchronized(LOCK) {
         val bots = loadBots().toMutableList()
         bots.add(bot)
         saveBots(bots)
-        return bot
+        bot
     }
 
     fun updateBot(bot: BotConfig) {
-        saveBots(loadBots().map { if (it.id == bot.id) bot else it })
+        synchronized(LOCK) { saveBots(loadBots().map { if (it.id == bot.id) bot else it }) }
     }
 
     fun findBot(botId: String): BotConfig? = loadBots().firstOrNull { it.id == botId }
 
     fun deleteBot(botId: String) {
         require(BOT_ID_PATTERN.matches(botId)) { INVALID_BOT_ID_MESSAGE }
-        saveBots(loadBots().filterNot { it.id == botId })
+        synchronized(LOCK) {
+            if (loadBots().none { it.id == botId } && loadFailureMessage != null) return
+            saveBots(loadBots().filterNot { it.id == botId })
+        }
         botsRoot().resolve(botId).deleteRecursively()
         RuntimeCompanion.requestDeleteBotData(appContext, botId)
     }
@@ -113,7 +145,8 @@ class BotStore(context: Context) {
     }
 
     fun redact(bot: BotConfig): BotConfig = bot.copy(
-        botToken = SecretRedactor.redactToken(bot.botToken),
+        // Redact ANY non-blank token (a malformed one would slip past the token regex).
+        botToken = if (bot.botToken.isBlank()) "" else SecretRedactor.TOKEN_PLACEHOLDER,
         envVars = bot.envVars.mapValues { (key, value) -> SecretRedactor.redactEnvValue(key, value) }
     )
 
@@ -125,6 +158,12 @@ class BotStore(context: Context) {
     private fun botsRoot(): File = File(appContext.filesDir, "bots").apply { mkdirs() }
 
     companion object {
+        /** One process-wide lock: the ViewModel, service and receivers each create their own store. */
+        private val LOCK = Any()
+
+        @Volatile
+        private var loadFailureMessage: String? = null
+
         const val CONFIG_FILE_NAME = "bots_config.json"
         private val BOT_ID_PATTERN = Regex("[A-Za-z0-9_-]{1,128}")
         private const val INVALID_BOT_ID_MESSAGE = "Bot id contains unsupported path characters"

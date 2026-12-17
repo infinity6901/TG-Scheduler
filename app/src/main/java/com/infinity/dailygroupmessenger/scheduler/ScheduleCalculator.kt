@@ -30,6 +30,26 @@ object ScheduleCalculator {
 
     fun isValidTime(hhmm: String): Boolean = runCatching { parseLocalTime(hhmm) }.isSuccess
 
+    /** A window START may not be "24:00" (that value only makes sense as an end-of-day boundary). */
+    fun isValidStartTime(hhmm: String): Boolean {
+        val trimmed = hhmm.trim()
+        return trimmed != "24:00" && trimmed != "24:00:00" && isValidTime(trimmed)
+    }
+
+    /**
+     * The window day a run started NOW belongs to: during the after-midnight part of an overnight
+     * window (e.g. 01:00 inside 22:00-02:00) that is yesterday, otherwise today.
+     */
+    fun currentWindowDay(now: ZonedDateTime, windowStart: String, windowEnd: String): LocalDate {
+        val startT = parseLocalTime(windowStart)
+        val endT = parseLocalTime(windowEnd)
+        val today = now.toLocalDate()
+        if (endT.isAfter(startT)) return today
+        val yesterday = today.minusDays(1)
+        val (_, endYesterday) = windowBounds(yesterday, startT, endT, now.zone)
+        return if (now.isBefore(endYesterday)) yesterday else today
+    }
+
     fun expandMessageTemplate(
         template: String,
         now: ZonedDateTime = ZonedDateTime.now(),

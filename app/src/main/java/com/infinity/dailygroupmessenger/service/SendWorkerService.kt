@@ -67,6 +67,12 @@ class SendWorkerService : Service() {
             ?: LocalDate.now().toString()
         val manual = intent?.getBooleanExtra(DailyAlarmReceiver.EXTRA_MANUAL, false) ?: false
 
+        // Bridge the gap between the alarm and the job's own wake lock (config load, waiting for the
+        // account lock, TDLib start). Timed, so it can never leak.
+        (getSystemService(android.content.Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DailyGroupMessenger::StartupWakeLock")
+            .acquire(660_000L)
+
         ServiceCompat.startForeground(
             this,
             NOTIF_ID,
@@ -89,7 +95,8 @@ class SendWorkerService : Service() {
                 ConfigStore(applicationContext).appendLog("System", "Sender crashed: ${e.message}", "ERROR")
             } finally {
                 if (activeJobs.decrementAndGet() <= 0) {
-                    stopSelf()
+                    // startId: a start that arrived meanwhile keeps the service alive.
+                    stopSelf(startId)
                 }
             }
         }

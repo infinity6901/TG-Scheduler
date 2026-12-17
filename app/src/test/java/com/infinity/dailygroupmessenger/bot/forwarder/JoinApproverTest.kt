@@ -102,4 +102,56 @@ class JoinApproverTest {
         assertEquals(0, r.approved)
         assertEquals(0, r.total)
     }
+
+    /** A cursor-aware fake: users are listed by ascending id, and a page starts after the cursor. */
+    private class CursorApi(
+        pending: List<Long>,
+        private val failIds: Set<Long> = emptySet(),
+        private val floodForever: Boolean = false
+    ) : JoinRequestApi {
+        val queue = pending.toMutableList()
+        val approvedIds = ArrayList<Long>()
+        var pageError: String? = null
+        var pageCalls = 0
+        override suspend fun total(): Int? = queue.size
+        override suspend fun nextPage(limit: Int): List<Long> = queue.take(limit)
+        override suspend fun page(limit: Int, after: JoinCursor?): JoinPage {
+            pageCalls++
+            pageError?.let { return JoinPage(emptyList(), null, it) }
+            val ids = queue.filter { after == null || it > after.userId }.take(limit)
+            return JoinPage(ids, ids.lastOrNull()?.let { JoinCursor(it, it.toInt()) })
+        }
+        override suspend fun approve(userId: Long): ApproveOutcome = when {
+            floodForever -> ApproveOutcome.RetryAfter(1)
+            userId in failIds -> ApproveOutcome.Failed("nope")
+            else -> { queue.remove(userId); approvedIds += userId; ApproveOutcome.Approved }
+        }
+    }
+
+    @Test
+    fun paginatesPastMoreThanAPageOfFailedUsers() = runBlocking {
+        val failing = (1L..150L).toSet()
+        val api = CursorApi((1L..300L).toList(), failIds = failing)
+        val r = approver(api).run(limit = 0, shouldStop = { false })
+        assertEquals(150, r.failed)
+        assertEquals(150, r.approved)
+        assertEquals((151L..300L).toList(), api.approvedIds)
+    }
+
+    @Test
+    fun persistentFloodLimitAbortsWithoutBlamingUsers() = runBlocking {
+        val api = CursorApi(listOf(1L, 2L, 3L), floodForever = true)
+        val r = approver(api).run(0, { false })
+        assertTrue(r.rateLimited)
+        assertEquals(0, r.failed)
+        assertEquals(0, r.approved)
+    }
+
+    @Test
+    fun fetchErrorIsReportedNotTreatedAsDone() = runBlocking {
+        val api = CursorApi(listOf(1L, 2L)).also { it.pageError = "CHAT_ADMIN_REQUIRED" }
+        val r = approver(api).run(0, { false })
+        assertEquals("CHAT_ADMIN_REQUIRED", r.error)
+        assertEquals(0, r.approved)
+    }
 }

@@ -89,6 +89,9 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
     private val cSkipped = java.util.concurrent.atomic.AtomicInteger(0)
     private val cFailed = java.util.concurrent.atomic.AtomicInteger(0)
     private val cCovered = java.util.concurrent.atomic.AtomicInteger(0)
+    /** Sends Telegram accepted but later failed to deliver (UpdateMessageSendFailed). */
+    private val cAsyncFailed = java.util.concurrent.atomic.AtomicInteger(0)
+    private val joinsLock = Any()
 
     private class FatalForwarderException(message: String) : Exception(message)
 
@@ -103,18 +106,34 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
 
     private val overridesSerializer = MapSerializer(String.serializer(), String.serializer())
 
-    private fun loadOverrides(file: File): Map<String, String> =
-        runCatching { json.decodeFromString(overridesSerializer, file.readText()) }.getOrDefault(emptyMap())
-            .filterKeys { it in ForwarderSettings.KEYS && it != "dry_run" }
-
-    /** `dry_run` is deliberately not saved: a restart always goes back to real forwarding. */
-    private fun saveOverrides() {
-        val file = settingsPath ?: return
-        runCatching {
-            val toSave = overrides.filterKeys { it != "dry_run" }
-            if (toSave.isEmpty()) file.delete() else file.writeText(json.encodeToString(overridesSerializer, toSave))
+    private fun loadOverrides(file: File): Map<String, String> {
+        val decoded = runCatching { json.decodeFromString(overridesSerializer, file.readText()) }
+        val map = decoded.getOrNull()
+        if (map == null) {
+            // Keep the unreadable file instead of silently dropping (and later overwriting) the admin's settings.
+            val kept = runCatching { ForwarderStateStore.preserveCorrupt(file) }.getOrNull()
+            log("ERROR", "Saved forwarder settings were unreadable" + (kept?.let { "; kept as ${it.name}" } ?: "") + ". Using the bot's own settings.")
+            return emptyMap()
         }
+        return map.filterKeys { it in ForwarderSettings.KEYS && it != "dry_run" }
     }
+
+    /** `dry_run` is deliberately not saved: a restart always goes back to real forwarding. Returns false on failure. */
+    private fun saveOverrides(): Boolean {
+        val file = settingsPath ?: return true
+        val toSave = overrides.filterKeys { it != "dry_run" }
+        return runCatching {
+            if (toSave.isEmpty()) {
+                if (file.exists() && !file.delete()) throw java.io.IOException("could not delete ${file.name}")
+            } else {
+                ForwarderStateStore.writeAtomically(file, json.encodeToString(overridesSerializer, toSave))
+            }
+        }.onFailure { log("ERROR", "Could not save the forwarder settings: ${it.message}") }.isSuccess
+    }
+
+    private fun savedNote(saved: Boolean): String =
+        if (saved) "" else "
+⚠️ Could not save it to disk; it applies now but will be lost on restart."
 
     /** Source chat id -> its username, so links back to the source channel are allowed. */
     private var sourceInfo: Map<Long, FwdSource> = emptyMap()
@@ -223,7 +242,18 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
             dbEncryptionKey = store.getOrCreateDbKey(account.id, account.name)
         )
         val incoming = Channel<TdApi.Message>(Channel.UNLIMITED)
-        session.updateListener = { obj -> if (obj is TdApi.UpdateNewMessage) incoming.trySend(obj.message) }
+        session.updateListener = { obj ->
+            when (obj) {
+                is TdApi.UpdateNewMessage -> incoming.trySend(obj.message)
+                is TdApi.UpdateMessageSendFailed -> {
+                    // Telegram accepted the send but could not deliver it; the post cannot be mapped back safely.
+                    cAsyncFailed.incrementAndGet()
+                    cFailed.incrementAndGet()
+                    log("ERROR", "A forwarded message failed to send to chat ${obj.message.chatId}: ${obj.error.message}")
+                }
+                else -> Unit
+            }
+        }
         try {
             session.start()
             if (!session.waitUntilReady(60_000L)) {
@@ -260,6 +290,8 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
             }
             eventLoop(session, cfg, sources, targetIds, incoming, state, statePath)
         } finally {
+            joinsStop = true
+            joinsJob?.cancel()
             liveSession = null
             liveCfg = null
             session.updateListener = null
@@ -352,16 +384,65 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         lastSeen: Long
     ): ForwarderState {
         var state = initial
-        var cursor = lastSeen
-        while (true) {
-            val batch = fetchHistory(session, chatId, minIdExclusive = cursor, maxCount = CATCH_UP_MAX)
-            if (batch.isEmpty()) break
-            state = processHistory(session, cfg, targetIds, batch, state, statePath)
-            val newest = batch.last().id
-            if (batch.size < CATCH_UP_MAX || newest <= cursor) break
-            cursor = newest
+        // Collect every post above lastSeen (light references only, no cap), then forward oldest-first in
+        // chunks, so lastSeen only ever advances over posts that were really processed.
+        val refs = collectRefsAbove(session, chatId, lastSeen)
+        if (refs.isEmpty()) return state
+        val units = ForwardGrouping.group(refs, { it.id }, { it.albumId })
+        for (chunk in units.chunked(CATCH_UP_UNITS_PER_CHUNK)) {
+            val ids = chunk.flatten().map { it.id }
+            val messages = fetchMessagesOrThrow(session, chatId, ids)
+            if (messages.isNotEmpty()) state = processHistory(session, cfg, targetIds, messages, state, statePath)
         }
         return state
+    }
+
+    /** GetMessages for [ids] (in pieces of 100); a TDLib error is retried, then thrown instead of being read as "deleted". */
+    private suspend fun fetchMessagesOrThrow(session: TdAccountSession, chatId: Long, ids: List<Long>): List<TdApi.Message> {
+        val out = ArrayList<TdApi.Message>()
+        for (piece in ids.chunked(100)) {
+            var got: TdApi.Messages? = null
+            repeat(3) { attempt ->
+                if (got == null) {
+                    val res = session.sendRequest(TdApi.GetMessages(chatId, piece.toLongArray()))
+                    if (res is TdApi.Messages) got = res else if (attempt < 2) delay(2_000L)
+                }
+            }
+            val ok = got ?: throw IllegalStateException("Could not read posts of chat $chatId while catching up")
+            out += ok.messages.filterNotNull()
+        }
+        return out.sortedBy { it.id }
+    }
+
+    /** Newest-first walk down to [minIdExclusive]; throws when a page cannot be read so no gap is skipped. */
+    private suspend fun collectRefsAbove(session: TdAccountSession, chatId: Long, minIdExclusive: Long): List<HistRef> {
+        val out = ArrayList<HistRef>()
+        var from = 0L
+        var pages = 0
+        while (pages++ < MAX_HISTORY_PAGES) {
+            val page = fetchPageOrThrow(session, chatId, from, 100).filter { from == 0L || it.id != from }
+            if (page.isEmpty()) break
+            var reached = false
+            for (m in page) {
+                if (m.id <= minIdExclusive) {
+                    reached = true
+                    break
+                }
+                out.add(HistRef(m.id, m.mediaAlbumId))
+            }
+            if (reached) break
+            from = page.last().id
+        }
+        return out
+    }
+
+    private suspend fun fetchPageOrThrow(session: TdAccountSession, chatId: Long, from: Long, limit: Int): List<TdApi.Message> {
+        repeat(3) { attempt ->
+            val res = session.sendRequest(TdApi.GetChatHistory(chatId, from, 0, limit, false))
+            if (res is TdApi.Messages) return res.messages.filterNotNull()
+            if (attempt < 2) delay(2_000L)
+        }
+        throw IllegalStateException("Could not read the history of chat $chatId")
     }
 
     private data class CatchUpHistory(val state: ForwarderState, val messages: List<TdApi.Message>)
@@ -413,7 +494,8 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         var guard = 0
         while (out.size < maxCount && guard++ < 100) {
             val res = session.sendRequest(TdApi.GetChatHistory(chatId, from, 0, 50, false))
-            val messages = (res as? TdApi.Messages)?.messages?.toList().orEmpty()
+            // from_message_id itself comes back again with offset 0: drop it so page borders do not repeat.
+            val messages = (res as? TdApi.Messages)?.messages?.filterNotNull().orEmpty().filter { from == 0L || it.id != from }
             if (messages.isEmpty()) break
             var reached = false
             for (m in messages) {
@@ -445,17 +527,20 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         var lastRetryMs = System.currentTimeMillis()
         val albums = LinkedHashMap<Long, Pending>()
         var loop = LiveLoopContext(session, cfg, sources, targetIds, albums, statePath, incoming)
+        try {
         while (currentCoroutineContext().isActive) {
             loop = loop.copy(config = effectiveConfig())
             if (restartRequested) {
                 restartRequested = false
                 log("INFO", "Restarting the forwarder to apply the changed sources/target.")
                 _status.value = _status.value.copy(status = BotStatus.RECONNECTING, lastError = null)
+                state = processReadyAlbums(loop, takeReadyAlbums(albums, 0L, force = true), state)
                 return
             }
             if (AccountLocks.isYieldRequested(cfg.accountId)) {
                 log("INFO", "Account needed by another task; pausing the forwarder briefly.")
                 _status.value = _status.value.copy(status = BotStatus.RECONNECTING)
+                state = processReadyAlbums(loop, takeReadyAlbums(albums, 0L, force = true), state)
                 return
             }
             check(!session.closed) { "Telegram session closed unexpectedly" }
@@ -470,7 +555,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
                 continue
             }
 
-            val msg = withTimeoutOrNull(1_000L) { incoming.receiveCatching().getOrNull() }
+            val msg = pollIncoming(incoming)
             val now = System.currentTimeMillis()
             if (msg != null) state = handleLiveMessage(loop, state, msg, now)
             if (state.failed.isNotEmpty() && now - lastRetryMs >= RETRY_FAILED_EVERY_MS) {
@@ -483,6 +568,24 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
                 _status.value = _status.value.copy(status = BotStatus.RUNNING)
             }
         }
+        } finally {
+            // Album parts still buffered (session failed or was cancelled): park their ids as failed so the
+            // retry pass picks them up, instead of letting lastSeen move past them for good.
+            if (albums.isNotEmpty()) {
+                for (p in albums.values.toList()) state = state.markFailed(p.chatId, p.messages.map { it.id })
+                albums.clear()
+                withContext(NonCancellable) { saveState(statePath, state) }
+            }
+        }
+    }
+
+    /** Waits up to a second for a live post without ever dropping one (unlike cancelling a receive on timeout). */
+    private suspend fun pollIncoming(incoming: Channel<TdApi.Message>): TdApi.Message? {
+        repeat(10) {
+            incoming.tryReceive().getOrNull()?.let { return it }
+            delay(100L)
+        }
+        return null
     }
 
     private suspend fun handleLiveMessage(
@@ -521,16 +624,23 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         statePath: File
     ): ForwarderState {
         var state = initial
-        for ((chatKey, ids) in initial.failed) {
+        for ((chatKey, allIds) in initial.failed) {
             val chatId = chatKey.toLongOrNull() ?: continue
-            val res = session.sendRequest(TdApi.GetMessages(chatId, ids.toLongArray()))
-            val messages = (res as? TdApi.Messages)?.messages?.filterNotNull().orEmpty()
-            val missing = ids.filter { id -> messages.none { it.id == id } }
-            if (missing.isNotEmpty()) state = state.markHandled(chatId, missing) // deleted meanwhile: give up
-            if (messages.isEmpty()) continue
-            log("INFO", "Retrying ${messages.size} post(s) that failed earlier.")
-            val units = ForwardGrouping.group(messages, { it.id }, { it.mediaAlbumId })
-            state = processUnits(session, cfg, targetIds, units, state, statePath)
+            for (ids in allIds.chunked(100)) {
+                val res = session.sendRequest(TdApi.GetMessages(chatId, ids.toLongArray()))
+                if (res !is TdApi.Messages) {
+                    // A TDLib error says nothing about the posts: keep them in `failed` and try again later.
+                    log("WARN", "Could not re-read ${ids.size} failed post(s) of $chatId; will retry later.")
+                    continue
+                }
+                val messages = res.messages.filterNotNull()
+                val missing = ids.filter { id -> messages.none { it.id == id } }
+                if (missing.isNotEmpty()) state = state.markHandled(chatId, missing) // deleted meanwhile: give up
+                if (messages.isEmpty()) continue
+                log("INFO", "Retrying ${messages.size} post(s) that failed earlier.")
+                val units = ForwardGrouping.group(messages, { it.id }, { it.mediaAlbumId })
+                state = processUnits(session, cfg, targetIds, units, state, statePath)
+            }
         }
         saveState(statePath, state)
         return state
@@ -543,8 +653,8 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
     }
 
     /** Removes albums that stopped receiving parts and returns them as forwarding units. */
-    private fun takeReadyAlbums(albums: MutableMap<Long, Pending>, now: Long): List<List<TdApi.Message>> {
-        val ready = albums.filterValues { now - it.lastMs >= ALBUM_IDLE_MS }
+    private fun takeReadyAlbums(albums: MutableMap<Long, Pending>, now: Long, force: Boolean = false): List<List<TdApi.Message>> {
+        val ready = albums.filterValues { force || now - it.lastMs >= ALBUM_IDLE_MS }
         ready.keys.forEach { albums.remove(it) }
         return ready.values.map { p -> p.messages.sortedBy { it.id } }
     }
@@ -606,8 +716,11 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         is Task.Backfill -> runBackfill(loop, state, task.request)
         is Task.Reset -> {
             val cleared = state.withoutProgress(task.chatIds)
-            saveState(loop.statePath, cleared)
-            log("INFO", "Forgot the saved progress of ${task.chatIds.size} source(s).")
+            if (saveState(loop.statePath, cleared)) {
+                log("INFO", "Forgot the saved progress of ${task.chatIds.size} source(s).")
+            } else {
+                log("ERROR", "Forgot the progress of ${task.chatIds.size} source(s) in memory only; it could not be saved.")
+            }
             cleared
         }
     }
@@ -667,15 +780,27 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         var runLo = 0L
         var failed = false
         for (unit in units) {
-            while (paused && !cancelJob) delay(500L)
+            while (paused && !stopJob() && !AccountLocks.isYieldRequested(loop.config.accountId)) delay(500L)
             if (stopJob() || AccountLocks.isYieldRequested(loop.config.accountId)) {
                 if (!cancelJob) log("INFO", "Backfill interrupted (account needed elsewhere); run it again, finished posts are skipped.")
                 break
             }
             state = liveTick(loop, state)
             val ids = unit.map { it.id }
-            val res = loop.session.sendRequest(TdApi.GetMessages(src.chatId, ids.toLongArray()))
-            val messages = (res as? TdApi.Messages)?.messages?.filterNotNull().orEmpty().sortedBy { it.id }
+            var res: TdApi.Object = loop.session.sendRequest(TdApi.GetMessages(src.chatId, ids.toLongArray()))
+            var tries = 1
+            while (res !is TdApi.Messages && tries++ < 3 && !stopJob()) {
+                delay(2_000L)
+                res = loop.session.sendRequest(TdApi.GetMessages(src.chatId, ids.toLongArray()))
+            }
+            if (res !is TdApi.Messages) {
+                // An error is not "the posts were deleted": do not cover this range, stop this source.
+                failed = true
+                cFailed.incrementAndGet()
+                log("WARN", "Backfill [${src.title}]: could not read posts ${ids.min()}..${ids.max()}; stopping this source. Run it again later.")
+                break
+            }
+            val messages = res.messages.filterNotNull().sortedBy { it.id }
             val failedBefore = cFailed.get()
             if (messages.isNotEmpty()) {
                 state = processUnits(
@@ -706,7 +831,8 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         var pages = 0
         walk@ while (pages++ < MAX_HISTORY_PAGES && !stopJob()) {
             val res = session.sendRequest(TdApi.GetChatHistory(chatId, from, 0, 100, false))
-            val page = (res as? TdApi.Messages)?.messages?.filterNotNull().orEmpty()
+            // from_message_id itself is returned again with offset 0; drop it so page borders do not repeat.
+            val page = (res as? TdApi.Messages)?.messages?.filterNotNull().orEmpty().filter { from == 0L || it.id != from }
             if (page.isEmpty()) break
             for (m in page) {
                 if ((req.toId > 0 && m.id > req.toId) || (req.toSec > 0 && m.date > req.toSec)) continue
@@ -738,7 +864,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
     override fun submitBackfill(request: BackfillRequest): String {
         if (sourceDescs.isEmpty()) return "The forwarder is not connected yet. Start it first."
         if (BackfillParser.matchSources(sourceDescs, request.source).isEmpty()) {
-            return "No source matches \"${request.source}\"."
+            return noMatchMessage(request.source)
         }
         queuedTasks.incrementAndGet()
         tasks.trySend(Task.Backfill(request))
@@ -747,12 +873,29 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         return if (ahead > 0) "Queued: $text ($ahead ahead)." else "Backfill starts now: $text."
     }
 
+    private fun noMatchMessage(source: String): String {
+        val ambiguous = BackfillParser.ambiguousMatches(sourceDescs, source)
+        return if (ambiguous.isNotEmpty()) {
+            "\"$source\" matches several sources (" + ambiguous.joinToString(", ") { it.title.ifBlank { it.username } } +
+                "); use the @username, the numeric id or the exact title."
+        } else {
+            "No source matches \"$source\"."
+        }
+    }
+
     override fun cancelBackfill(): String {
         var dropped = 0
-        while (tasks.tryReceive().isSuccess) {
-            queuedTasks.decrementAndGet()
-            dropped++
+        val kept = ArrayList<Task>()
+        while (true) {
+            val t = tasks.tryReceive().getOrNull() ?: break
+            if (t is Task.Backfill) {
+                queuedTasks.decrementAndGet()
+                dropped++
+            } else {
+                kept += t // progress resets stay queued; only backfills are cancelled
+            }
         }
+        kept.forEach { tasks.trySend(it) }
         val running = currentJob != null
         if (running) cancelJob = true
         return when {
@@ -770,7 +913,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
 
     override fun resetProgress(source: String): String {
         val chosen = BackfillParser.matchSources(sourceDescs, source)
-        if (chosen.isEmpty()) return "No source matches \"$source\"."
+        if (chosen.isEmpty()) return noMatchMessage(source)
         queuedTasks.incrementAndGet()
         tasks.trySend(Task.Reset(chosen.map { it.chatId }))
         return "Forgetting the saved progress of ${chosen.size} source(s)."
@@ -783,7 +926,8 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         currentJob?.let { lines += "Backfill: $it" }
         if (joinsInfo.isNotEmpty()) lines += "Join approval: $joinsInfo"
         if (queuedTasks.get() > 0) lines += "Queued jobs: ${queuedTasks.get()}"
-        lines += "Forwarded ${cSent.get()}, skipped ${cSkipped.get()}, failed ${cFailed.get()} since start"
+        lines += "Forwarded ${cSent.get()}, skipped ${cSkipped.get()}, failed ${cFailed.get()} since start" +
+            if (cAsyncFailed.get() > 0) " (${cAsyncFailed.get()} rejected by Telegram after sending)" else ""
         return lines.joinToString("\n")
     }
 
@@ -838,9 +982,9 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
         }
         if (value.trim().lowercase() in setOf("reset", "default")) {
             overrides = overrides - rawKey
-            saveOverrides()
+            val saved = saveOverrides()
             if (rawKey in ForwarderSettings.RESTART_KEYS) restartRequested = true
-            return "↩️ <code>$rawKey</code> is back to ${h(ForwarderSettings.display(effectiveConfig(), rawKey))}."
+            return "↩️ <code>$rawKey</code> is back to ${h(ForwarderSettings.display(effectiveConfig(), rawKey))}." + savedNote(saved)
         }
         return when (val parsed = ForwarderSettings.parse(rawKey, value, effectiveConfig())) {
             is ForwarderSettings.Parsed.Error -> "⚠️ <code>$rawKey</code>: ${h(parsed.message)}. Nothing changed."
@@ -859,10 +1003,11 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
             }
         }
         overrides = overrides + (key to canonical)
-        saveOverrides()
+        val saved = saveOverrides()
         if (key in ForwarderSettings.RESTART_KEYS) restartRequested = true
         val shown = h(ForwarderSettings.display(effectiveConfig(), key))
-        return "✅ <code>$key</code> = $shown" + if (key in ForwarderSettings.RESTART_KEYS) "\nRestarting to apply it." else ""
+        return "✅ <code>$key</code> = $shown" + (if (key in ForwarderSettings.RESTART_KEYS) "\nRestarting to apply it." else "") +
+            savedNote(saved)
     }
 
     private suspend fun sourcesReply(cmd: FwdCommand.Sources): String {
@@ -906,9 +1051,27 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
             return (res as? TdApi.ChatJoinRequests)?.totalCount
         }
 
-        override suspend fun nextPage(limit: Int): List<Long> =
-            (session.sendRequest(TdApi.GetChatJoinRequests(chatId, "", "", null, limit)) as? TdApi.ChatJoinRequests)
-                ?.requests?.map { it.userId }.orEmpty()
+        /** The requests of the page fetched last, so a [JoinCursor] can be turned back into TDLib's offset. */
+        private val lastPage = HashMap<Long, TdApi.ChatJoinRequest>()
+
+        override suspend fun nextPage(limit: Int): List<Long> = page(limit, null).userIds
+
+        override suspend fun page(limit: Int, after: JoinCursor?): JoinPage {
+            val offset = after?.let { lastPage[it.userId] }
+            if (after != null && offset == null) {
+                lastError = "lost the position in the request list"
+                return JoinPage(emptyList(), null, lastError)
+            }
+            val res = session.sendRequest(TdApi.GetChatJoinRequests(chatId, "", "", offset, limit))
+            if (res !is TdApi.ChatJoinRequests) {
+                lastError = (res as? TdApi.Error)?.message ?: "unexpected response"
+                return JoinPage(emptyList(), null, lastError)
+            }
+            val requests = res.requests.filterNotNull()
+            lastPage.clear()
+            requests.forEach { lastPage[it.userId] = it }
+            return JoinPage(requests.map { it.userId }, requests.lastOrNull()?.let { JoinCursor(it.userId, it.date) })
+        }
 
         override suspend fun approve(userId: Long): ApproveOutcome =
             when (val res = session.sendRequest(TdApi.ProcessChatJoinRequest(chatId, userId, true))) {
@@ -926,7 +1089,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
 
     private suspend fun joinsApi(): Pair<TdJoinApi, String>? {
         val session = liveSession ?: return null
-        val ref = liveCfg?.joinsChannel.orEmpty().trim()
+        val ref = effectiveConfig().joinsChannel.trim()
         if (ref.isEmpty()) return null
         val chatId = resolveChat(session, ref) ?: return null
         return TdJoinApi(session, chatId) to ref
@@ -934,7 +1097,7 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
 
     override suspend fun joinsCount(): String {
         if (liveSession == null) return "The forwarder is not connected yet."
-        if (liveCfg?.joinsChannel.isNullOrBlank()) return "Set the join requests channel in the bot settings first."
+        if (effectiveConfig().joinsChannel.isBlank()) return "Set the join requests channel in the bot settings first."
         val (api, ref) = joinsApi() ?: return "Could not find the join requests channel."
         val total = api.total() ?: return "Could not read the join requests (${api.lastError.ifBlank { "is the account an admin with the invite-users right?" }})."
         return "$total pending join request(s) in $ref."
@@ -942,29 +1105,38 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
 
     override fun approveJoins(amount: Int): String {
         val s = scope ?: return "The forwarder is not running."
-        if (joinsJob?.isActive == true) return "Join approval is already running; stop it first."
-        val delaySec = (liveCfg?.joinsDelaySec ?: 2).coerceAtLeast(1)
-        joinsStop = false
-        joinsInfo = "starting"
-        joinsJob = s.launch {
-            try {
-                val (api, ref) = joinsApi() ?: run {
-                    log("WARN", "Join approval: set a join requests channel and make sure the account is an admin there.")
-                    return@launch
-                }
-                log("INFO", "Approving join requests in $ref, one every ${delaySec}s.")
-                val result = JoinApprover(api, delaySec * 1000L, log = log).run(
-                    limit = amount,
-                    shouldStop = { joinsStop || AccountLocks.isYieldRequested(liveCfg?.accountId.orEmpty()) },
-                    onProgress = { done, wanted ->
-                        joinsInfo = "$done of $wanted approved"
-                        log("INFO", "Approved $done of $wanted join requests…")
+        val delaySec = effectiveConfig().joinsDelaySec.coerceAtLeast(1)
+        synchronized(joinsLock) {
+            if (joinsJob?.isActive == true) return "Join approval is already running; stop it first."
+            joinsStop = false
+            joinsInfo = "starting"
+            joinsJob = s.launch {
+                try {
+                    val (api, ref) = joinsApi() ?: run {
+                        log("WARN", "Join approval: set a join requests channel and make sure the account is an admin there.")
+                        return@launch
                     }
-                )
-                val head = if (result.stopped) "Join approval stopped" else "Join approval finished"
-                log("INFO", "$head: approved ${result.approved} of ${result.wanted}, failed ${result.failed}.")
-            } finally {
-                joinsInfo = ""
+                    log("INFO", "Approving join requests in $ref, one every ${delaySec}s.")
+                    val result = JoinApprover(api, delaySec * 1000L, log = log).run(
+                        limit = amount,
+                        shouldStop = { joinsStop || AccountLocks.isYieldRequested(baseConfig.accountId) },
+                        onProgress = { done, wanted ->
+                            joinsInfo = "$done of $wanted approved"
+                            log("INFO", "Approved $done of $wanted join requests…")
+                        }
+                    )
+                    val summary = "approved ${result.approved} of ${result.wanted}, failed ${result.failed}."
+                    when {
+                        result.rateLimited ->
+                            log("WARN", "Join approval aborted, Telegram keeps rate limiting: $summary Try again later.")
+                        result.error.isNotEmpty() ->
+                            log("WARN", "Join approval incomplete (${result.error}): $summary")
+                        result.stopped -> log("INFO", "Join approval stopped: $summary")
+                        else -> log("INFO", "Join approval finished: $summary")
+                    }
+                } finally {
+                    joinsInfo = ""
+                }
             }
         }
         return if (amount <= 0) "Approving every pending join request." else "Approving up to $amount join request(s)."
@@ -1121,16 +1293,24 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
                 is TdApi.Error -> {
                     val wait = retryAfterSeconds(res)
                     if (wait != null && attempt < 2) {
+                        if (wait > MAX_FLOOD_WAIT_SEC) {
+                            log("WARN", "Telegram asked to wait ${wait}s (over ${MAX_FLOOD_WAIT_SEC}s); giving up on this post for now.")
+                            return false
+                        }
                         log("WARN", "Telegram asked to wait ${wait}s before forwarding.")
-                        delay((wait + 1) * 1000L)
+                        if (!interruptibleWait(wait + 1, cfg.accountId)) {
+                            log("INFO", "Flood wait interrupted (stop, restart or account needed elsewhere); the post will be retried later.")
+                            return false
+                        }
                     } else {
                         if (res.message.contains("FORWARDS_RESTRICTED", ignoreCase = true)) {
                             log("WARN", "Source $chatId has content protection on; forwarding from it is blocked.")
                         } else {
                             log("ERROR", "Forward to $targetId failed (${res.code}): ${res.message}")
                         }
-                        // Permanent refusals (restricted channel, deleted post, ...) are not retried forever.
-                        return res.code in 400..499 && res.code != 429
+                        // Only permanent refusals by the SOURCE (protected channel, deleted post) count as handled.
+                        // Everything else (timeouts, client not started, target-side errors, ...) is retried via markFailed.
+                        return isPermanentSourceRefusal(res)
                     }
                 }
                 else -> {
@@ -1140,6 +1320,20 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
             }
         }
         return false
+    }
+
+    /** Sleeps in 1s slices; false when stopped, a restart was requested or the account is needed elsewhere. */
+    private suspend fun interruptibleWait(seconds: Int, accountId: String): Boolean {
+        repeat(seconds) {
+            if (stopJob() || stopping || AccountLocks.isYieldRequested(accountId)) return false
+            delay(1_000L)
+        }
+        return true
+    }
+
+    private fun isPermanentSourceRefusal(error: TdApi.Error): Boolean {
+        val m = error.message.lowercase().replace('_', ' ')
+        return SOURCE_REFUSALS.any { it in m }
     }
 
     private fun retryAfterSeconds(error: TdApi.Error): Int? {
@@ -1204,21 +1398,34 @@ class AccountForwarderRunner(override val botId: String) : BotRunner, ForwarderC
 
     // ---- state ----------------------------------------------------------------------------------
 
-    private fun loadState(file: File): ForwarderState = runCatching {
-        if (file.exists()) json.decodeFromString(ForwarderState.serializer(), file.readText()) else ForwarderState()
-    }.getOrDefault(ForwarderState())
-
-    private fun saveState(file: File, state: ForwarderState) {
-        runCatching {
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(json.encodeToString(ForwarderState.serializer(), state))
-            if (!tmp.renameTo(file)) file.writeText(tmp.readText())
+    /** An unreadable state file is kept aside (never overwritten); if even that fails the run stops instead. */
+    private fun loadState(file: File): ForwarderState {
+        val loaded = try {
+            ForwarderStateStore.load(file)
+        } catch (e: java.io.IOException) {
+            throw FatalForwarderException("The saved progress is unreadable and could not be kept aside: ${e.message}")
         }
+        loaded.corruptCopy?.let {
+            log("ERROR", "The saved progress was unreadable; kept as ${it.name} and starting with empty progress.")
+        }
+        return loaded.state
     }
+
+    /** Returns false (after logging at ERROR) when the progress could not be written. */
+    private fun saveState(file: File, state: ForwarderState): Boolean =
+        ForwarderStateStore.save(file, state)
+            .onFailure { log("ERROR", "Could not save the forwarder progress: ${it.message}") }
+            .isSuccess
 
     companion object {
         const val ALBUM_IDLE_MS = 2_500L
         const val CATCH_UP_MAX = 2_000
+        const val CATCH_UP_UNITS_PER_CHUNK = 100
+        const val MAX_FLOOD_WAIT_SEC = 300
+        private val SOURCE_REFUSALS = listOf(
+            "forwards restricted", "content protection", "protected content", "can't be forwarded",
+            "can't forward", "message not found", "message id invalid"
+        )
         const val MAX_HISTORY_PAGES = 3_000
         const val RETRY_FAILED_EVERY_MS = 5 * 60_000L
         private val TME_PREFIX = Regex("^(?:https?:)?(?://)?t\\.me/", RegexOption.IGNORE_CASE)

@@ -84,13 +84,30 @@ object BackfillParser {
     fun matchSources(all: List<SourceDesc>, wanted: String): List<SourceDesc> {
         val w = wanted.trim().lowercase()
         if (w.isEmpty()) return all
+        val exact = exactMatches(all, w)
+        if (exact.isNotEmpty()) return exact
+        // No exact match: a part of a title only counts when it points at one single source.
+        return partialMatches(all, w).takeIf { it.size == 1 } ?: emptyList()
+    }
+
+    /** Sources a partial title would match when it is ambiguous (more than one and no exact match); else empty. */
+    fun ambiguousMatches(all: List<SourceDesc>, wanted: String): List<SourceDesc> {
+        val w = wanted.trim().lowercase()
+        if (w.isEmpty() || exactMatches(all, w).isNotEmpty()) return emptyList()
+        return partialMatches(all, w).takeIf { it.size > 1 } ?: emptyList()
+    }
+
+    private fun exactMatches(all: List<SourceDesc>, w: String): List<SourceDesc> {
         val numeric = w.toLongOrNull()
         return all.filter { src ->
-            w.removePrefix("@") == src.username.lowercase() && src.username.isNotEmpty() ||
-                w in src.title.lowercase() ||
-                numeric != null && ForwardFilter.bareChannelId(numeric) == ForwardFilter.bareChannelId(src.chatId)
+            (src.username.isNotEmpty() && w.removePrefix("@") == src.username.lowercase()) ||
+                w == src.title.trim().lowercase() ||
+                (numeric != null && ForwardFilter.bareChannelId(numeric) == ForwardFilter.bareChannelId(src.chatId))
         }
     }
+
+    private fun partialMatches(all: List<SourceDesc>, w: String): List<SourceDesc> =
+        all.filter { w in it.title.lowercase() }
 
     fun describe(req: BackfillRequest): String {
         val bits = ArrayList<String>()

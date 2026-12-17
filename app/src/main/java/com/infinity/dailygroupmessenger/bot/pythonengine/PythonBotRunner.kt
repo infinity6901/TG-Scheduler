@@ -287,7 +287,8 @@ class PythonBotRunner(override val botId: String) : BotRunner {
         service = null
     }
 
-    private fun createHostBridge(config: BotConfig): HostBridge = HostBridge(config.id, config.botToken)
+    private fun createHostBridge(config: BotConfig): HostBridge =
+        HostBridge(config.id, config.botToken.trim().takeIf { it.isNotBlank() })
 
     private inner class HostBridge(private val bridgeBotId: String, private val bridgeBotToken: String?) : IBotHostBridge.Stub() {
         private val revoked = AtomicBoolean(false)
@@ -304,7 +305,7 @@ class PythonBotRunner(override val botId: String) : BotRunner {
             require(headersJson.length <= MAX_HEADERS_CHARS) { "HTTP headers are too large" }
             val verb = method.uppercase()
             require(verb in ALLOWED_METHODS) { "Unsupported HTTP method" }
-            require(bodyBase64.length <= MAX_BASE64_DATA_CHARS) { "HTTP request body exceeds 512 KiB" }
+            require(bodyBase64.length <= MAX_BASE64_DATA_CHARS) { "HTTP request body exceeds 192 KiB" }
             val headers = json.parseToJsonElement(headersJson).jsonObject
             val parsedUrl = URI(url).toURL()
             require(parsedUrl.protocol.equals("https", ignoreCase = true)) {
@@ -316,7 +317,7 @@ class PythonBotRunner(override val botId: String) : BotRunner {
             val headerMap = headers.entries.associate { (key, value) -> key to value.jsonPrimitive.content }.toMap()
             val bodyBytes = if (verb in BODY_METHODS && bodyBase64.isNotEmpty()) {
                 val body = Base64.decode(bodyBase64, Base64.DEFAULT)
-                require(body.size <= MAX_DATA_BYTES) { "HTTP request body exceeds 512 KiB" }
+                require(body.size <= MAX_DATA_BYTES) { "HTTP request body exceeds 192 KiB" }
                 body
             } else ByteArray(0)
             return executeHttp(parsedUrl, verb, headerMap, bodyBytes, timeoutMs.coerceIn(1_000, MAX_HTTP_TIMEOUT_MS))
@@ -325,7 +326,11 @@ class PythonBotRunner(override val botId: String) : BotRunner {
         override fun telegramCall(method: String, paramsJson: String): String {
             requireActive()
             require(method.matches(TELEGRAM_METHOD)) { "Invalid Telegram method" }
-            val token = bridgeBotToken ?: throw IllegalStateException("No bot token configured for this bot")
+            val token = bridgeBotToken
+                ?: throw IllegalStateException("No bot token configured for this bot (add one in the bot editor)")
+            // Validate before building the URL: a malformed token would otherwise be echoed back in the
+            // URI exception message, across Binder, into the bot's log.
+            require(TOKEN_FORMAT.matches(token)) { "Bot token has an invalid format" }
             require(paramsJson.length <= MAX_HEADERS_CHARS) { "Telegram params are too large" }
             val url = URI("https://api.telegram.org/bot$token/$method").toURL()
             val bodyBytes = paramsJson.toByteArray(Charsets.UTF_8)
@@ -399,7 +404,7 @@ class PythonBotRunner(override val botId: String) : BotRunner {
         while (true) {
             val count = stream.read(buffer)
             if (count < 0) break
-            require(out.size() + count <= MAX_DATA_BYTES) { "HTTP response exceeds the 512 KiB limit" }
+            require(out.size() + count <= MAX_DATA_BYTES) { "HTTP response exceeds the 192 KiB limit" }
             out.write(buffer, 0, count)
         }
         return out.toByteArray()
@@ -468,9 +473,10 @@ class PythonBotRunner(override val botId: String) : BotRunner {
         const val RUNTIME_SERVICE = RuntimeCompanion.SERVICE_NAME
         const val BIND_TIMEOUT_MS = 15_000L
         const val MAX_SCRIPT_BYTES = 512 * 1024
-        const val MAX_DATA_BYTES = 512 * 1024
+        /** Bodies cross Binder as base64 text (~1 MiB transaction buffer): keep them well below it. */
+        const val MAX_DATA_BYTES = 192 * 1024
         const val MAX_ENV_BYTES = 128 * 1024
-        const val MAX_BASE64_DATA_CHARS = 700_000
+        const val MAX_BASE64_DATA_CHARS = 270_000
         const val MAX_HEADERS_CHARS = 32 * 1024
         const val MAX_ARCHIVE_BYTES = 32L * 1024 * 1024
         const val MAX_ARCHIVE_ENTRIES = 4096
@@ -483,5 +489,6 @@ class PythonBotRunner(override val botId: String) : BotRunner {
         val ALLOWED_HTTP_HOSTS = setOf("api.telegram.org")
         /** Telegram Bot API method names are alphanumeric/underscore. */
         val TELEGRAM_METHOD = Regex("^[A-Za-z0-9_]+$")
+        val TOKEN_FORMAT = Regex("""\d{1,20}:[A-Za-z0-9_-]{20,80}""")
     }
 }

@@ -207,7 +207,11 @@ data class ForwarderState(
         return copy(ranges = ranges + (key to merged))
     }
 
-    /** Forgets every done range, newest-seen marker and handled id of the given sources. */
+    /**
+     * Forgets every done range, handled id and pending failure of the given sources. The newest-seen marker
+     * ([lastSeen]) is deliberately kept, so the next start still catches up from where it stopped instead of
+     * silently skipping posts made while the forwarder was off.
+     */
     fun withoutProgress(chatIds: Collection<Long>): ForwarderState {
         val keys = chatIds.map { it.toString() }.toSet()
         return copy(

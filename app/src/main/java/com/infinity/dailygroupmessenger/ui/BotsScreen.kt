@@ -142,16 +142,6 @@ fun BotsScreen(
         if (uri != null) vm.prepareRestore(uri)
     }
 
-    // Recompute uptime every second while this screen is visible.
-    var uptimeTick by remember { mutableStateOf(0L) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            kotlinx.coroutines.delay(1_000L)
-            uptimeTick += 1
-        }
-    }
-    val nowMs = remember(uptimeTick) { System.currentTimeMillis() }
-
     LaunchedEffect(addRequested) {
         if (addRequested) {
             showEngineChoice = true
@@ -266,7 +256,7 @@ fun BotsScreen(
             BotCard(
                 bot = bot,
                 status = state?.status ?: BotStatus.STOPPED,
-                uptimeMs = state?.startedAtEpochMs?.let { nowMs - it },
+                startedAtMs = state?.startedAtEpochMs,
                 restarts = state?.restarts ?: 0,
                 lastLogLine = state?.lastLogLine,
                 lastError = state?.lastError,
@@ -403,11 +393,24 @@ fun BotsScreen(
     }
 }
 
+/** Ticks on its own, so only this label recomposes every second, not the whole bot list. */
+@Composable
+private fun UptimeText(startedAtMs: Long) {
+    var now by remember(startedAtMs) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(startedAtMs) {
+        while (true) {
+            kotlinx.coroutines.delay(1_000L)
+            now = System.currentTimeMillis()
+        }
+    }
+    Text(formatUptime((now - startedAtMs).coerceAtLeast(0L)), style = MaterialTheme.typography.bodySmall)
+}
+
 @Composable
 private fun BotCard(
     bot: BotConfig,
     status: String,
-    uptimeMs: Long?,
+    startedAtMs: Long?,
     restarts: Int,
     lastLogLine: String?,
     lastError: String?,
@@ -443,9 +446,7 @@ private fun BotCard(
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatusPill(status)
-                uptimeMs?.let {
-                    Text(formatUptime(it), style = MaterialTheme.typography.bodySmall)
-                }
+                startedAtMs?.let { UptimeText(it) }
                 if (restarts > 0) {
                     Text(
                         "$restarts auto-restart${if (restarts == 1) "" else "s"}",
@@ -691,7 +692,7 @@ private fun BotEditorDialog(
         val updated = when (bot.engine) {
             BotEngineType.PYTHON_SCRIPT -> bot.copy(
                 name = name.trim().ifBlank { "Python Bot" },
-                botToken = "",
+                botToken = token.trim(),
                 envVars = vm.parseEnvText(envText),
                 pythonScriptFileName = scriptName.ifBlank { null },
                 autoStartOnBoot = autoStart,
@@ -784,7 +785,9 @@ private fun BotEditorDialog(
                                 onToggleSecrets = { showSecrets = !showSecrets },
                                 onPickScript = { scriptPicker.launch(arrayOf("*/*")) },
                                 onPickHelper = { helperPicker.launch(arrayOf("*/*")) },
-                                onPickEnv = { envPicker.launch(arrayOf("*/*")) }
+                                onPickEnv = { envPicker.launch(arrayOf("*/*")) },
+                                token = token,
+                                onTokenChange = { token = it }
                             )
                         }
                         BotEngineType.ACCOUNT_FORWARDER -> item {

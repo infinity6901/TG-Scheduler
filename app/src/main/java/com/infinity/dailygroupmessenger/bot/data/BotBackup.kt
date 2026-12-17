@@ -118,7 +118,9 @@ object BotBackup {
                 }
             }
             val safeHelpers = entry.helpers.filter { (name, text) ->
-                HELPER_NAME.matches(name) && text.length <= MAX_SOURCE_CHARS
+                // A redacted helper must not replace the working copy of an existing bot.
+                HELPER_NAME.matches(name) && text.length <= MAX_SOURCE_CHARS &&
+                    (isNew || !text.contains(SecretRedactor.TOKEN_PLACEHOLDER))
             }.entries.take(MAX_HELPERS_PER_BOT).associate { it.key to it.value }
             if (safeHelpers.size < entry.helpers.size) warnings += "$label: some helper files were skipped"
             if (safeHelpers.isNotEmpty()) helpers[incoming.id] = safeHelpers

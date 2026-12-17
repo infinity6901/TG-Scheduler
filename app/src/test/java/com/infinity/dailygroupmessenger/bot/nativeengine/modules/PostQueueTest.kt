@@ -153,4 +153,37 @@ class PostQueueInflightTest {
         val reloaded = PostQueue(file)
         assertEquals(listOf(2L), reloaded.snapshot().map { it.messageId })
     }
+
+    @Test
+    fun `add refuses posts beyond the pending cap`() {
+        val q = PostQueue(java.io.File(tmp.root, "cap.json"), maxPending = 2)
+        assertTrue(q.add(QueuedPost("c", 1)))
+        assertTrue(q.add(QueuedPost("c", 2)))
+        assertEquals(false, q.add(QueuedPost("c", 3)))
+        assertEquals(EnqueueResult.FULL, q.enqueueResult(QueuedPost("c", 4, keys = listOf("k"))))
+        assertEquals(2, q.size())
+    }
+
+    @Test
+    fun `chunk progress of an in-flight post survives a restart`() {
+        val file = java.io.File(tmp.root, "progress.json")
+        val q = PostQueue(file)
+        q.add(QueuedPost("c", 1))
+        val taken = q.takeNext(1, shuffle = false).single()
+        q.updateInflight(taken, taken.copy(sentChunks = mapOf("t1" to 2)))
+        val reloaded = PostQueue(file)
+        assertEquals(mapOf("t1" to 2), reloaded.snapshot().single().sentChunks)
+    }
+
+    @Test
+    fun `release keeps the recorded progress`() {
+        val q = queue("release.json")
+        q.add(QueuedPost("c", 1))
+        val taken = q.takeNext(1, shuffle = false).single()
+        val updated = q.updateInflight(taken, taken.copy(sentChunks = mapOf("t1" to 1)))
+        q.release(updated.copy(partialRetries = 1))
+        val back = q.snapshot().single()
+        assertEquals(1, back.partialRetries)
+        assertEquals(mapOf("t1" to 1), back.sentChunks)
+    }
 }

@@ -85,18 +85,26 @@ class BotsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateBot(bot: BotConfig) {
-        val wasRunning = BotManager.isRunning(bot.id)
-        if (wasRunning) BotManager.stop(bot.id)
-        store.updateBot(bot)
-        if (bot.engine == BotEngineType.PYTHON_SCRIPT) {
-            store.removeLegacyEnvFile(bot.id)
+        viewModelScope.launch(Dispatchers.IO) {
+            val wasRunning = BotManager.isRunning(bot.id)
+            // Wait for the old runner to really stop: two runners polling one token => 409 conflict.
+            if (wasRunning) BotManager.stopAndJoin(bot.id)
+            store.updateBot(bot)
+            if (bot.engine == BotEngineType.PYTHON_SCRIPT) {
+                store.removeLegacyEnvFile(bot.id)
+            }
+            refresh()
+            if (bot.enabled && (wasRunning || bot.autoStartOnBoot)) startBot(bot)
         }
-        refresh()
-        if (bot.enabled && (wasRunning || bot.autoStartOnBoot)) startBot(bot)
     }
 
     fun deleteBot(botId: String) {
-        BotManager.stop(botId)
+        viewModelScope.launch(Dispatchers.IO) { deleteBotNow(botId) }
+    }
+
+    private suspend fun deleteBotNow(botId: String) {
+        // The workspace is removed below: the runner must be fully gone first.
+        BotManager.stopAndJoin(botId)
         store.deleteBot(botId)
         refresh()
     }
@@ -109,14 +117,14 @@ class BotsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startBot(bot: BotConfig) {
-        BotHostService.start(getApplication<Application>())
+        BotHostService.start(getApplication<Application>(), listOf(bot.id))
         BotManager.start(getApplication<Application>(), bot)
     }
 
     fun startAll() {
         val enabled = _bots.value.filter { it.enabled }
         if (enabled.isEmpty()) return
-        BotHostService.start(getApplication<Application>())
+        BotHostService.start(getApplication<Application>(), enabled.map { it.id })
         enabled.forEach { BotManager.start(getApplication<Application>(), it) }
     }
 
@@ -201,7 +209,7 @@ class BotsViewModel(application: Application) : AndroidViewModel(application) {
         _pendingRestore.value = null
         viewModelScope.launch(Dispatchers.IO) {
             val result = runCatching {
-                plan.updatedIds.forEach { BotManager.stop(it) }
+                plan.updatedIds.forEach { BotManager.stopAndJoin(it) }
                 store.saveBots(plan.bots)
                 plan.scripts.forEach { (id, text) ->
                     store.scriptFile(id).apply { parentFile?.mkdirs() }.writeText(text)
@@ -215,7 +223,7 @@ class BotsViewModel(application: Application) : AndroidViewModel(application) {
                 {
                     "Restored: ${plan.added} added, ${plan.updatedIds.size} updated" +
                         (if (plan.skipped > 0) ", ${plan.skipped} skipped" else "") +
-                        ". Restored bots are switched off until you enable them.${bulletList(plan.warnings)}"
+                        ". Newly added bots are switched off until you enable them; updated bots keep their on/off state.${bulletList(plan.warnings)}"
                 },
                 { "Restore failed: ${TokenScrubber.scrub(it.message ?: it.javaClass.simpleName)}" }
             )
@@ -257,20 +265,21 @@ class BotsViewModel(application: Application) : AndroidViewModel(application) {
     /** Copies a SAF-picked `.py` into the bot workspace and records its display name. */
     fun importScript(bot: BotConfig, uri: Uri, displayName: String?) {
         viewModelScope.launch(Dispatchers.IO) {
-            val ok = runCatching {
+            val result = runCatching {
                 val target = store.scriptFile(bot.id)
-                target.parentFile?.mkdirs()
-                getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
+                val written = getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                    ImportSupport.copyBounded(input, target, ImportSupport.MAX_SCRIPT_BYTES)
                 } ?: error("Cannot open the selected file")
-                target.length() > 0
-            }.getOrDefault(false)
-            if (!ok) {
-                _importMessage.value = "Import failed: could not read the selected .py file"
+                check(written > 0) { "The selected file is empty" }
+            }
+            if (result.isFailure) {
+                val why = result.exceptionOrNull()?.message ?: "could not read the selected .py file"
+                _importMessage.value = "Import failed: ${TokenScrubber.scrub(why)}"
                 return@launch
             }
             val name = displayName?.takeIf { it.isNotBlank() } ?: "script.py"
-            store.updateBot(bot.copy(pythonScriptFileName = name))
+            // Re-read the bot: the snapshot passed in may be stale and must not overwrite newer edits.
+            store.updateBot((store.findBot(bot.id) ?: bot).copy(pythonScriptFileName = name))
             refresh()
             _importMessage.value = "Imported $name (${readableSize(store.scriptFile(bot.id))})"
         }
@@ -279,16 +288,26 @@ class BotsViewModel(application: Application) : AndroidViewModel(application) {
     /** Copies a SAF-picked file into `extra/` so helper modules are importable. */
     fun importHelper(bot: BotConfig, uri: Uri, displayName: String?) {
         viewModelScope.launch(Dispatchers.IO) {
-            val name = displayName?.takeIf { it.isNotBlank() } ?: "helper.py"
-            val ok = runCatching {
-                val target = File(store.extraDir(bot.id), name)
+            // The display name comes from the content provider: never use it as a path unchecked.
+            val name = ImportSupport.sanitizeHelperName(displayName?.takeIf { it.isNotBlank() } ?: "helper.py")
+            if (name == null) {
+                _importMessage.value =
+                    "Import failed: helper files must be plain .py names (letters, digits, _ . -)"
+                return@launch
+            }
+            val extra = store.extraDir(bot.id)
+            val target = File(extra, name)
+            val result = runCatching {
+                check(ImportSupport.isInside(extra, target)) { "Unsafe helper path" }
                 getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
+                    ImportSupport.copyBounded(input, target, ImportSupport.MAX_HELPER_BYTES)
                 } ?: error("Cannot open the selected file")
-                true
-            }.getOrDefault(false)
-            _importMessage.value =
-                if (ok) "Imported helper $name" else "Import failed: could not read $name"
+            }
+            _importMessage.value = if (result.isSuccess) {
+                "Imported helper $name"
+            } else {
+                "Import failed: ${TokenScrubber.scrub(result.exceptionOrNull()?.message ?: "could not read $name")}"
+            }
         }
     }
 
@@ -297,7 +316,7 @@ class BotsViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val parsed = runCatching {
                 val text = getApplication<Application>().contentResolver.openInputStream(uri)
-                    ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    ?.use { ImportSupport.readTextBounded(it, ImportSupport.MAX_ENV_BYTES) }.orEmpty()
                 store.parseEnv(text)
             }.getOrDefault(emptyMap())
             withContext(Dispatchers.Main) {

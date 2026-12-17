@@ -69,17 +69,29 @@ object KeywordMatcher {
         text: String,
         chatKey: String,
         nowMs: Long,
-        cooldownUntilMs: MutableMap<String, Long>
+        cooldownUntilMs: MutableMap<String, Long>,
+        /** When false the cooldown is not consumed; call [commitCooldown] after the reply was sent. */
+        consumeCooldown: Boolean = true
     ): Pair<Int, KeywordRule>? {
         rules.forEachIndexed { index, rule ->
             if (!matches(rule.pattern, rule.isRegex, text)) return@forEachIndexed
             val key = "$chatKey#$index"
             val until = cooldownUntilMs[key] ?: 0L
             if (nowMs < until) return@forEachIndexed
-            val cooldown = rule.cooldownSec.coerceAtLeast(0) * 1_000L
-            cooldownUntilMs[key] = nowMs + cooldown
+            if (consumeCooldown) commitCooldown(rule, chatKey, index, nowMs, cooldownUntilMs)
             return index to rule
         }
         return null
+    }
+
+    /** Starts the cooldown of rule [index] for [chatKey] (call once the reply was actually sent). */
+    fun commitCooldown(
+        rule: KeywordRule,
+        chatKey: String,
+        index: Int,
+        nowMs: Long,
+        cooldownUntilMs: MutableMap<String, Long>
+    ) {
+        cooldownUntilMs["$chatKey#$index"] = nowMs + rule.cooldownSec.coerceAtLeast(0) * 1_000L
     }
 }

@@ -88,7 +88,10 @@ class BotHostService : Service() {
         }
 
         startForegroundInternal()
-        startBots()
+        // Only the bots this start was requested for (single start, window edge, boot). A null intent
+        // (sticky recreation) or a bare resume tap restores just the boot-eligible bots; it never
+        // starts "every enabled bot".
+        startBots(intent?.getStringArrayExtra(EXTRA_BOT_IDS))
         if (BotManager.runningCount.value <= 0) {
             stopSelf()
         }
@@ -104,11 +107,15 @@ class BotHostService : Service() {
         stopSelf(startId)
     }
 
-    private fun startBots() {
-        val store = BotStore(applicationContext)
-        store.loadBots()
-            .filter { it.enabled && it.windowAllows() }
-            .forEach { bot -> BotManager.start(applicationContext, bot) }
+    private fun startBots(requestedIds: Array<String>?) {
+        val bots = BotStore(applicationContext).loadBots()
+        val toStart = if (!requestedIds.isNullOrEmpty()) {
+            val wanted = requestedIds.toSet()
+            bots.filter { it.id in wanted && it.enabled }
+        } else {
+            bots.filter { bootEligible(it) }
+        }
+        toStart.forEach { bot -> BotManager.start(applicationContext, bot) }
     }
 
     private fun foregroundServiceType(): Int =
@@ -249,10 +256,27 @@ class BotHostService : Service() {
         const val STOP_ALL_REQUEST_CODE = 43021
         const val ACTION_START = "com.infinity.dailygroupmessenger.ACTION_START_BOT_HOST"
 
-        fun start(context: android.content.Context) {
-            val intent = Intent(context, BotHostService::class.java).apply { action = ACTION_START }
-            runCatching {
+        const val EXTRA_BOT_IDS = "com.infinity.dailygroupmessenger.EXTRA_BOT_IDS"
+
+        /** Boot / resume policy: a windowed bot runs inside its window, the others follow auto-start. */
+        fun bootEligible(bot: com.infinity.dailygroupmessenger.bot.model.BotConfig): Boolean =
+            bot.enabled && (if (bot.window != null) bot.windowAllows() else bot.autoStartOnBoot)
+
+        /**
+         * Starts the host service for [botIds] only (empty = boot-eligible bots). Returns false, after
+         * logging, when Android refuses the foreground start.
+         */
+        fun start(context: android.content.Context, botIds: List<String> = emptyList()): Boolean {
+            val intent = Intent(context, BotHostService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_BOT_IDS, botIds.toTypedArray())
+            }
+            return try {
                 androidx.core.content.ContextCompat.startForegroundService(context, intent)
+                true
+            } catch (e: Exception) {
+                android.util.Log.w("BotHostService", "Could not start the bot host: ${e.javaClass.simpleName}")
+                false
             }
         }
     }

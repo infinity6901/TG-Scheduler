@@ -18,6 +18,10 @@ class CleanCopyModule(private val config: CleanCopyConfig) : NativeBotModule {
 
     override val allowedUpdates: List<String> = listOf("message", "channel_post")
 
+    /** Logged once: with no sources configured the module ignores every chat instead of copying all of them. */
+    @Volatile
+    private var warnedNoSources = false
+
     override suspend fun onUpdate(
         client: TelegramBotApiClient,
         update: JsonObject,
@@ -25,7 +29,14 @@ class CleanCopyModule(private val config: CleanCopyConfig) : NativeBotModule {
     ) {
         val message = update.obj("message") ?: update.obj("channel_post") ?: return
         val chatId = message.obj("chat")?.number("id")?.toString() ?: return
-        if (config.sourceChatIds.isNotEmpty() && config.sourceChatIds.none { it == chatId }) return
+        if (config.sourceChatIds.isEmpty()) {
+            if (!warnedNoSources) {
+                warnedNoSources = true
+                log("ERROR", "Clean-copy has no source chats configured; ignoring all messages. Add at least one source.")
+            }
+            return
+        }
+        if (config.sourceChatIds.none { it == chatId }) return
         val destinations = TargetList.merge(config.destChatId, config.extraDestChatIds)
         if (destinations.isEmpty()) {
             log("WARN", "Clean-copy destination chat is not configured; ignored message from $chatId.")

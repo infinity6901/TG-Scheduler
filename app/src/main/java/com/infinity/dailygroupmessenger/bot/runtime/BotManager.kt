@@ -16,6 +16,7 @@ import com.infinity.dailygroupmessenger.bot.nativeengine.NativeBotRunner
 import com.infinity.dailygroupmessenger.bot.pythonengine.PythonBotRunner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -42,6 +43,28 @@ object BotManager {
 
     /** Bots waiting out a crash-restart delay. They still count as running so the host service stays up. */
     private val pendingRestarts = ConcurrentHashMap<String, Job>()
+
+    /** The queued/running `runner.start()` job per bot; [stop] cancels it so a late start never launches. */
+    private val startJobs = ConcurrentHashMap<String, Job>()
+
+    /**
+     * Tail of the per-bot start/stop chain. Every start or stop body first waits for the previous one
+     * of the same bot, so lifecycle operations of one bot never overlap and always run in request order.
+     */
+    private val lifecycleTails = ConcurrentHashMap<String, Job>()
+
+    /** Runs [body] after every earlier lifecycle operation of [botId]. Call under `synchronized(this)`. */
+    private fun enqueueLifecycle(botId: String, body: suspend () -> Unit): Job {
+        var prev: Job? = lifecycleTails[botId]
+        val job = managerScope.launch {
+            prev?.join()
+            prev = null // do not retain the whole history of earlier jobs
+            body()
+        }
+        lifecycleTails[botId] = job
+        job.invokeOnCompletion { lifecycleTails.remove(botId, job) }
+        return job
+    }
 
     /** Test hook: shorter delays / different limits. */
     internal var backoffFactory: () -> CrashBackoff = { CrashBackoff() }
@@ -73,11 +96,32 @@ object BotManager {
 
     /**
      * Lets a queue poster's admin DM drive a running channel forwarder (`/fwd`, `/backfill`). With several
-     * forwarders running, the first one answers.
+     * forwarders running, the poster must name one (see [runForwarderCommand]); none is picked arbitrarily.
      */
     val forwarderBridge: ForwarderBridge = ForwarderBridge { text, posterUsername ->
-        runners.values.filterIsInstance<ForwarderControl>().firstOrNull()
-            ?.execute(ForwarderCommands.parse(text), posterUsername)
+        runForwarderCommand(text, posterUsername, "")
+    }
+
+    /**
+     * Executes a forwarder chat command. [forwarderBotId] is the poster's `forwarderBotId` module config
+     * key: when set, only that bot is addressed; when blank and exactly one forwarder runs it is used;
+     * when blank and several run, a reply asks the admin to set the key. Returns null when no forwarder runs.
+     */
+    suspend fun runForwarderCommand(text: String, posterUsername: String, forwarderBotId: String = ""): String? {
+        val wanted = forwarderBotId.trim()
+        val control: ForwarderControl = if (wanted.isNotEmpty()) {
+            runners[wanted] as? ForwarderControl
+                ?: return "The configured forwarder bot is not running. Start it, or fix the poster's forwarderBotId setting."
+        } else {
+            val all = runners.values.filterIsInstance<ForwarderControl>()
+            when (all.size) {
+                0 -> return null
+                1 -> all[0]
+                else -> return "Several forwarders are running. Set the queue poster's module config key " +
+                    "forwarderBotId to the id of the forwarder bot this poster may control."
+            }
+        }
+        return control.execute(ForwarderCommands.parse(text), posterUsername)
     }
 
     /** Persisted log text (current + rotated file) for export; empty until the bot ran at least once. */
@@ -148,14 +192,18 @@ object BotManager {
             }
         )
 
-        managerScope.launch {
+        startJobs[bot.id] = enqueueLifecycle(bot.id) {
+            // Stop() removes the runner (and cancels this job) before it ran: never start a stopped bot.
+            if (runners[bot.id] !== runner) return@enqueueLifecycle
             try {
                 runner.start(context, bot, workDir) { level, message ->
                     logBuffer.log(bot.id, level, message)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 logBuffer.log(bot.id, "ERROR", "Start failed: ${e.message}")
-                removeRunner(bot.id)
+                synchronized(this@BotManager) { if (runners[bot.id] === runner) removeRunner(bot.id) }
             }
         }
         return true
@@ -187,10 +235,32 @@ object BotManager {
     }
 
     fun stop(botId: String) {
-        val runner = synchronized(this) {
+        stopRunner(botId)
+    }
+
+    /**
+     * Stops [botId] and suspends until its runner has actually terminated. A pending (not yet started)
+     * start is cancelled, so the bot never comes up after this returns.
+     */
+    suspend fun stopAndJoin(botId: String) {
+        stopRunner(botId)?.join()
+    }
+
+    /** Removes the runner, cancels its pending start and queues the real stop. Returns the stop job. */
+    private fun stopRunner(botId: String): Job? {
+        val (runner, stopJob) = synchronized(this) {
             pendingRestarts.remove(botId)?.cancel()
             crashBackoffs.remove(botId)
-            runners.remove(botId)
+            val removed = runners.remove(botId)
+            val job = removed?.let { r ->
+                r.onTerminated = null
+                startJobs.remove(botId)?.cancel()
+                enqueueLifecycle(botId) {
+                    runCatching { r.stop() }
+                    runCatching { r.awaitStopped() }
+                }
+            }
+            removed to job
         }
         if (runner == null) {
             // Nothing running, but a waiting restart or a stale Error entry may need clearing.
@@ -198,32 +268,33 @@ object BotManager {
                 publishRunningCount()
                 _states.value = _states.value - botId
             }
-            return
+            return null
         }
-        runner.onTerminated = null
         removeRunner(botId)
-        managerScope.launch { runCatching { runner.stop() } }
+        return stopJob
     }
 
     fun stopAll() {
-        val all = synchronized(this) {
-            val copy = runners.values.toList()
+        synchronized(this) {
+            val copy = runners.entries.toList()
             runners.clear()
             pendingRestarts.values.forEach { it.cancel() }
             pendingRestarts.clear()
             crashBackoffs.clear()
-            copy
+            copy.forEach { (id, r) ->
+                r.onTerminated = null
+                startJobs.remove(id)?.cancel()
+                enqueueLifecycle(id) {
+                    runCatching { r.stop() }
+                    runCatching { r.awaitStopped() }
+                }
+            }
         }
-        all.forEach { it.onTerminated = null }
         stateJobs.values.forEach { it.cancel() }
         stateJobs.clear()
         synchronized(this) {
             publishRunningCount()
             _states.value = emptyMap()
-        }
-        if (all.isEmpty()) return
-        managerScope.launch {
-            all.forEach { runner -> runCatching { runner.stop() } }
         }
     }
 

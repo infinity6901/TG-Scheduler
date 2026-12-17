@@ -29,7 +29,9 @@ class KeywordResponderModule(private val config: KeywordResponderConfig) : Nativ
 
         val text = message.text("text") ?: return
         val now = System.currentTimeMillis()
-        val match = KeywordMatcher.firstMatch(config.rules, text, chatId, now, cooldowns) ?: return
+        // The cooldown is only consumed after a successful reply (a blank or failed reply must not silence the rule).
+        val match = KeywordMatcher.firstMatch(config.rules, text, chatId, now, cooldowns, consumeCooldown = false)
+            ?: return
         val rule = match.second
         if (rule.replyText.isBlank()) return
 
@@ -37,6 +39,7 @@ class KeywordResponderModule(private val config: KeywordResponderConfig) : Nativ
             client.sendMessage(chatId, rule.replyText, replyToMessageId = message.number("message_id"))
         }
         result.onSuccess {
+            KeywordMatcher.commitCooldown(rule, chatId, match.first, now, cooldowns)
             log("INFO", "Replied to keyword '${rule.pattern}' in $chatId.")
         }.onFailure {
             log("ERROR", "Keyword reply in $chatId failed: ${it.message}")

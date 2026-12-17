@@ -1,6 +1,7 @@
 package com.infinity.dailygroupmessenger.data
 
 import android.content.Context
+import com.infinity.dailygroupmessenger.bot.runtime.TokenScrubber
 import com.infinity.dailygroupmessenger.model.AccountState
 import com.infinity.dailygroupmessenger.model.AppConfig
 import com.infinity.dailygroupmessenger.model.LogEntry
@@ -9,7 +10,11 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 
-data class ImportOutcome(val config: AppConfig, val removedAccountIds: List<String>)
+data class ImportOutcome(
+    val config: AppConfig,
+    val removedAccountIds: List<String>,
+    val removedBotIds: List<String> = emptyList()
+)
 
 /**
  * File-backed store. The service, receivers, scheduler and ViewModel each create their own instance,
@@ -33,6 +38,18 @@ class ConfigStore(context: Context) {
 
     fun loadConfig(): AppConfig = synchronized(LOCK) { loadConfigLocked() }
 
+    /**
+     * Non-null while the stored config could not be read (corrupt file or unavailable Keystore key).
+     * Writes are refused meanwhile so an empty default can never overwrite the real file; a
+     * timestamped copy of the unreadable file is kept. Call [acknowledgeResetAndAllowWrites] to
+     * accept the loss explicitly (importing a config also clears it).
+     */
+    val loadFailure: String? get() = loadFailureMessage
+
+    fun acknowledgeResetAndAllowWrites() {
+        synchronized(LOCK) { loadFailureMessage = null }
+    }
+
     private fun loadConfigLocked(): AppConfig {
         if (!configFile.exists()) return AppConfig.fromBotEnv()
         return try {
@@ -40,23 +57,35 @@ class ConfigStore(context: Context) {
             val config = json.decodeFromString<AppConfig>(stored.text)
             // Legacy plaintext config: re-save it encrypted straight away.
             if (stored.wasPlaintext) SecretFiles.store.write(configFile, stored.text)
+            loadFailureMessage = null
             config
         } catch (e: Exception) {
-            // Keep the unreadable file so a later save does not silently destroy the user's data.
-            runCatching {
-                configFile.copyTo(File(configFile.parentFile, "messenger_config.json.corrupt"), overwrite = true)
+            // Keep the unreadable file (once per failure, never overwriting an earlier copy) and
+            // block writes so a later save cannot silently destroy the user's data.
+            if (loadFailureMessage == null) {
+                runCatching {
+                    configFile.copyTo(
+                        File(configFile.parentFile, "messenger_config.json.corrupt-${System.currentTimeMillis()}")
+                    )
+                }
             }
+            loadFailureMessage = "Saved settings could not be read (${e.javaClass.simpleName}); " +
+                "changes are not saved until you import a backup or reset."
             AppConfig()
         }
     }
 
     fun saveConfig(config: AppConfig) {
-        synchronized(LOCK) { SecretFiles.store.write(configFile, json.encodeToString(config)) }
+        synchronized(LOCK) {
+            if (loadFailureMessage == null) SecretFiles.store.write(configFile, json.encodeToString(config))
+        }
     }
 
     /** Atomic read-modify-write; use this instead of load + copy + save to avoid lost updates. */
     fun updateConfig(transform: (AppConfig) -> AppConfig): AppConfig = synchronized(LOCK) {
-        val updated = transform(loadConfigLocked())
+        val base = loadConfigLocked()
+        if (loadFailureMessage != null) return@synchronized base
+        val updated = transform(base)
         SecretFiles.store.write(configFile, json.encodeToString(updated))
         updated
     }
@@ -91,8 +120,15 @@ class ConfigStore(context: Context) {
                 }
             }
 
+            // Exports redact bot tokens: keep the current token of a bot that already exists here.
+            val currentBots = current.bots.associateBy { it.id }
+            val bots = parsed.bots.map { imported ->
+                val existing = currentBots[imported.id]
+                if (imported.token.isBlank() && existing != null) imported.copy(token = existing.token) else imported
+            }
             val minDelay = parsed.minDelayBetweenGroupsSec.coerceAtLeast(0)
             val merged = parsed.copy(
+                bots = bots,
                 defaultApiHash = parsed.defaultApiHash.ifBlank { current.defaultApiHash },
                 windowStart = parsed.windowStart.takeIf { ScheduleCalculator.isValidTime(it) } ?: current.windowStart,
                 windowEnd = parsed.windowEnd.takeIf { ScheduleCalculator.isValidTime(it) } ?: current.windowEnd,
@@ -102,8 +138,10 @@ class ConfigStore(context: Context) {
             )
             val keptIds = accounts.map { it.id }.toSet()
             val removed = current.accounts.map { it.id }.filterNot { it in keptIds }
+            val removedBots = current.bots.map { it.id }.filterNot { id -> bots.any { it.id == id } }
             SecretFiles.store.write(configFile, json.encodeToString(merged))
-            ImportOutcome(merged, removed)
+            loadFailureMessage = null
+            ImportOutcome(merged, removed, removedBots)
         }
     }
 
@@ -151,7 +189,7 @@ class ConfigStore(context: Context) {
     fun appendLog(accountName: String, text: String, level: String = "INFO") {
         synchronized(LOCK) {
             val logs = loadLogsLocked().toMutableList()
-            logs.add(0, LogEntry(accountName = accountName, level = level, text = text))
+            logs.add(0, LogEntry(accountName = accountName, level = level, text = TokenScrubber.scrub(text)))
             val trimmed = if (logs.size > 300) logs.subList(0, 300) else logs
             writeAtomic(logsFile, json.encodeToString(trimmed))
         }
@@ -213,6 +251,9 @@ class ConfigStore(context: Context) {
     companion object {
         /** Process-wide lock shared by every ConfigStore instance. */
         private val LOCK = Any()
+
+        @Volatile
+        private var loadFailureMessage: String? = null
 
         /** Removes every credential (API hashes and daily bot tokens) from a config that is about to be shared. */
         fun redactForExport(cfg: AppConfig): AppConfig = cfg.copy(

@@ -20,6 +20,13 @@ interface BotRunner {
 
     suspend fun stop(timeoutMs: Long = 5_000L)
 
+    /**
+     * Suspends until the runner has fully terminated after [stop] (all work finished / process gone).
+     * Default: [stop] already waits, so nothing more to await. Implementations whose [stop] returns
+     * early on timeout may override this to wait for the real termination.
+     */
+    suspend fun awaitStopped() { /* stop() is synchronous by default */ }
+
     /** Wakes a stalled network call so it reconnects immediately. */
     fun onNetworkAvailable()
 

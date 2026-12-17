@@ -49,7 +49,10 @@ class AlarmScheduler(private val context: Context) {
     ) {
         if (config.paused || !account.enabled || !account.authorized) {
             cancelForAccount(account.id)
-            if (config.paused) store.updateState(account.id) { it.copy(plannedDay = null, plannedEpochMs = null) }
+            // Paused, disabled or logged-out: no run is planned, so the UI must not show a stale "next run".
+            if (states[account.id]?.plannedEpochMs != null) {
+                store.updateState(account.id) { it.copy(plannedDay = null, plannedEpochMs = null) }
+            }
             return
         }
         val start = account.windowStartOverride?.takeIf { ScheduleCalculator.isValidTime(it) } ?: config.windowStart
@@ -66,7 +69,12 @@ class AlarmScheduler(private val context: Context) {
             savedPlannedEpochMs = if (forceRepick) null else states[account.id]?.plannedEpochMs
         )
         store.updateState(account.id) {
-            it.copy(plannedDay = planned.runDay, plannedEpochMs = planned.epochMs, retryCount = 0)
+            it.copy(
+                plannedDay = planned.runDay,
+                plannedEpochMs = planned.epochMs,
+                // Same plan re-armed (reboot / time change): keep the retry count so the cap holds.
+                retryCount = if (it.plannedDay == planned.runDay && it.plannedEpochMs == planned.epochMs) it.retryCount else 0
+            )
         }
         setAlarm(account.id, planned.runDay, planned.epochMs, DailyAlarmReceiver.ACTION_SEND_DAILY, DailyAlarmReceiver.EXTRA_ACCOUNT_ID)
         store.appendLog(account.name, "Scheduled for ${pretty(planned.epochMs)}")
@@ -96,7 +104,12 @@ class AlarmScheduler(private val context: Context) {
             savedPlannedEpochMs = if (forceRepick) null else states[bot.id]?.plannedEpochMs
         )
         store.updateState(bot.id) {
-            it.copy(plannedDay = planned.runDay, plannedEpochMs = planned.epochMs, retryCount = 0)
+            it.copy(
+                plannedDay = planned.runDay,
+                plannedEpochMs = planned.epochMs,
+                // Same plan re-armed (reboot / time change): keep the retry count so the cap holds.
+                retryCount = if (it.plannedDay == planned.runDay && it.plannedEpochMs == planned.epochMs) it.retryCount else 0
+            )
         }
         setAlarm(bot.id, planned.runDay, planned.epochMs, DailyAlarmReceiver.ACTION_SEND_DAILY_BOT, DailyAlarmReceiver.EXTRA_BOT_ID)
         store.appendLog(bot.name, "Scheduled for ${pretty(planned.epochMs)}")
@@ -174,7 +187,15 @@ class AlarmScheduler(private val context: Context) {
             lastSentDay = prev?.lastSentDay,
             savedPlannedEpochMs = prev?.plannedEpochMs
         )
-        store.updateState(botId) { it.copy(plannedDay = planned.runDay, plannedEpochMs = planned.epochMs, retryCount = 0) }
+        store.updateState(botId) {
+            // A reboot / time change re-plans the SAME run: keep its retry count so the cap cannot be bypassed.
+            val samePlan = it.plannedDay == planned.runDay && it.plannedEpochMs == planned.epochMs
+            it.copy(
+                plannedDay = planned.runDay,
+                plannedEpochMs = planned.epochMs,
+                retryCount = if (samePlan) it.retryCount else 0
+            )
+        }
         setAlarm(botId, planned.runDay, planned.epochMs, DailyAlarmReceiver.ACTION_SEND_DAILY_BOT, DailyAlarmReceiver.EXTRA_BOT_ID)
         store.appendLog(bot.name, "Next run scheduled for ${pretty(planned.epochMs)}")
     }
@@ -195,9 +216,13 @@ class AlarmScheduler(private val context: Context) {
 
     private fun setAlarm(key: String, runDay: String, triggerAtMillis: Long, action: String, extraKey: String) {
         val pi = buildPendingIntent(key, runDay, action, extraKey)
-        if (canScheduleExactAlarms()) {
+        val exactOk = canScheduleExactAlarms() && try {
             alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
-        } else {
+            true
+        } catch (_: SecurityException) {
+            false // exact-alarm permission revoked between the check and the call
+        }
+        if (!exactOk) {
             // Inexact alarms are NOT exempt from the Android 12+ background foreground-service-start
             // restriction, so the receiver could crash when it fires. An alarm-clock alarm is exempt and
             // needs no special permission (it shows the alarm icon in the status bar until it fires).

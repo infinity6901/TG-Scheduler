@@ -13,6 +13,16 @@ class ForwarderSettingsTest {
     private fun isError(key: String, raw: String) = ForwarderSettings.parse(key, raw, base) is ForwarderSettings.Parsed.Error
 
     @Test
+    fun nonFiniteAndHugeNumbersAreRejected() {
+        assertTrue(isError("forward_delay", "NaN"))
+        assertTrue(isError("forward_delay", "Infinity"))
+        assertTrue(isError("backfill_delay", "-Infinity"))
+        assertTrue(isError("forward_delay", "1e300"))
+        assertTrue(isError("joins_delay", "99999"))
+        assertEquals("3600", ok("forward_delay", "3600"))
+    }
+
+    @Test
     fun booleansAcceptCommonWords() {
         assertEquals("on", ok("media_only", "YES"))
         assertEquals("off", ok("dry_run", "0"))

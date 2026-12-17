@@ -38,6 +38,12 @@ class DailyAlarmReceiver : BroadcastReceiver() {
     }
 
     private fun startServiceQuietly(context: Context, serviceIntent: Intent) {
+        // Keep the CPU awake until the service has taken over (it holds its own, longer lock).
+        runCatching {
+            (context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "DailyGroupMessenger::AlarmHandoff")
+                .acquire(30_000L)
+        }
         try {
             ContextCompat.startForegroundService(context, serviceIntent)
         } catch (e: Exception) {

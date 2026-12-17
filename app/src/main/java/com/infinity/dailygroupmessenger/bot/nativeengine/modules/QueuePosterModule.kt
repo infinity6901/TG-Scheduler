@@ -51,7 +51,7 @@ class QueuePosterModule(
     private val clock: () -> Long = System::currentTimeMillis,
     private val random: Random = Random.Default,
     /** Reaches a channel forwarder in the same app; looked up only when a /fwd command arrives. */
-    private val forwarder: ForwarderBridge = ForwarderBridge { text, poster -> BotManager.forwarderBridge.run(text, poster) }
+    private val forwarder: ForwarderBridge = ForwarderBridge { text, poster -> BotManager.runForwarderCommand(text, poster, config.forwarderBotId) }
 ) : NativeBotModule {
 
     override val allowedUpdates: List<String> = listOf("message")
@@ -166,9 +166,13 @@ class QueuePosterModule(
         val messageId = message.number("message_id") ?: return
         val media = QueuePosterSupport.extractMedia(message)
         if (media == null) {
-            queue.add(QueuedPost(chatId, messageId, message.text("media_group_id")))
-            log("INFO", "Queued post $messageId (pending=${queue.size()}).")
-            runCatching { client.sendMessage(chatId, "Queued. Pending: ${queue.size()}") }
+            if (queue.add(QueuedPost(chatId, messageId, message.text("media_group_id")))) {
+                log("INFO", "Queued post $messageId (pending=${queue.size()}).")
+                runCatching { client.sendMessage(chatId, "Queued. Pending: ${queue.size()}") }
+            } else {
+                log("ERROR", "Could not queue post $messageId (queue full or not writable).")
+                runCatching { client.sendMessage(chatId, "⚠️ Could not queue that: the queue is full (max ${queue.stats().maxPending}) or cannot be saved.") }
+            }
             return
         }
 
@@ -188,7 +192,12 @@ class QueuePosterModule(
         }
 
         val added = enqueueMedia(chatId, messageId, listOf(media), caption, "", listOf(origin), log)
-        val reply = if (added) "Queued. Pending: ${queue.size()}" else "Already queued or posted; skipped."
+        val reply = when (added) {
+            EnqueueResult.ADDED -> "Queued. Pending: ${queue.size()}"
+            EnqueueResult.DUPLICATE -> "Already queued or posted; skipped."
+            EnqueueResult.FULL -> "⚠️ The queue is full (max ${queue.stats().maxPending}); nothing was added."
+            EnqueueResult.PERSIST_FAILED -> "⚠️ Could not save the queue to disk; nothing was added."
+        }
         runCatching { client.sendMessage(chatId, reply) }
     }
 
@@ -200,7 +209,7 @@ class QueuePosterModule(
         groupId: String,
         origins: List<String>,
         log: (String, String) -> Unit
-    ): Boolean {
+    ): EnqueueResult {
         val keys = QueuePosterSupport.dedupeKeys(media, groupId.ifEmpty { null }, origins)
         val post = QueuedPost(
             fromChatId = chatId,
@@ -211,10 +220,14 @@ class QueuePosterModule(
             tags = QueuePosterSupport.extractHashtags(caption),
             keys = keys
         )
-        val added = queue.enqueue(post)
-        if (added) log("INFO", "Queued ${media.size} media (pending=${queue.size()}).")
-        else log("INFO", "Skipped duplicate (keys=${keys.size}).")
-        return added
+        val result = queue.enqueueResult(post)
+        when (result) {
+            EnqueueResult.ADDED -> log("INFO", "Queued ${media.size} media (pending=${queue.size()}).")
+            EnqueueResult.DUPLICATE -> log("INFO", "Skipped duplicate (keys=${keys.size}).")
+            EnqueueResult.FULL -> log("ERROR", "Queue is full (max ${queue.stats().maxPending}); dropped ${media.size} media.")
+            EnqueueResult.PERSIST_FAILED -> log("ERROR", "Could not save the queue; dropped ${media.size} media.")
+        }
+        return result
     }
 
     /** Turns buffered album parts into queue items once no new part arrived for a moment (or when forced). */
@@ -295,9 +308,14 @@ class QueuePosterModule(
     private var ownUsername: String? = null
 
     private suspend fun forwarderReply(client: TelegramBotApiClient, text: String): String {
-        val username = ownUsername ?: runCatching { client.getMe().username }.getOrNull().orEmpty().also { ownUsername = it }
+        // Only cache a real username: a failed getMe must not stick as "" for the rest of the run.
+        val username = ownUsername
+            ?: runCatching { client.getMe().username }.getOrNull().orEmpty().also { if (it.isNotEmpty()) ownUsername = it }
         return runCatching { forwarder.run(text, username) }
-            .getOrElse { "⚠️ The forwarder could not run that: ${it.message}" }
+            .getOrElse { e ->
+                if (e is CancellationException) throw e
+                "⚠️ The forwarder could not run that: ${esc(e.message.orEmpty())}"
+            }
             ?: "No channel forwarder is running in this app. Start one from the Bots tab."
     }
 
@@ -512,34 +530,55 @@ class QueuePosterModule(
         log: (String, String) -> Unit
     ): Boolean {
         val caption = QueuePosterSupport.buildCaption(post.caption, post.tags, captionMode, extraHashtags)
-        var delivered = 0
+        val chunks = QueuePosterSupport.planSends(post.media)
+        // Progress (chunks delivered per target) is persisted after every chunk, so a retry or a crash resumes
+        // exactly where it stopped instead of re-sending chunks a chat already has.
+        var cur = post
         var firstError: Exception? = null
+        var anyPermanent = false
         try {
             for (target in targets) {
-                try {
-                    QueuePosterSupport.planSends(post.media).forEachIndexed { n, chunk ->
-                        sendChunk(client, target, chunk, if (n == 0) caption else "")
+                var next = cur.sentChunks[target] ?: 0
+                while (next < chunks.size) {
+                    try {
+                        sendChunk(client, target, chunks[next], if (next == 0) caption else "")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        log("ERROR", "Could not post chunk ${next + 1}/${chunks.size} to $target: ${e.message}")
+                        if (firstError == null) firstError = e
+                        if (e is TelegramApiException && (e.code == 400 || e.code == 413)) anyPermanent = true
+                        break
                     }
-                    delivered += 1
-                    log("INFO", "Posted ${post.media.size} media to $target.")
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    log("ERROR", "Could not post to $target: ${e.message}")
-                    if (firstError == null) firstError = e
+                    next += 1
+                    cur = queue.updateInflight(cur, cur.copy(sentChunks = cur.sentChunks + (target to next)))
                 }
+                if (next >= chunks.size) log("INFO", "Posted ${post.media.size} media to $target.")
             }
         } catch (e: CancellationException) {
-            if (delivered == 0) queue.release(post) else queue.markPosted(post)
+            queue.release(cur)
             throw e
         }
-        if (delivered > 0) {
-            queue.markPosted(post)
-            // Retrying would duplicate the post in the chats that already got it.
-            if (firstError != null) log("WARN", "Posted to $delivered of ${targets.size} targets; the rest were skipped to avoid duplicates.")
-            return true
+        val complete = targets.count { (cur.sentChunks[it] ?: 0) >= chunks.size }
+        val progressed = cur.sentChunks.values.any { it > 0 }
+        when {
+            complete == targets.size -> {
+                queue.markPosted(cur)
+                return true
+            }
+            !progressed -> return handleMediaFailure(cur, firstError, log)
+            anyPermanent || cur.partialRetries >= MAX_PARTIAL_RETRIES -> {
+                // Telegram refuses part of it for good (or retries are used up): keep what was delivered, stop.
+                log("WARN", "Posted to $complete of ${targets.size} targets; the rest could not be delivered and were given up.")
+                queue.markPosted(cur)
+                return true
+            }
+            else -> {
+                log("WARN", "Posted to $complete of ${targets.size} targets; the remainder will be retried without re-sending what was delivered.")
+                queue.release(cur.copy(partialRetries = cur.partialRetries + 1))
+                return false
+            }
         }
-        return handleMediaFailure(post, firstError, log)
     }
 
     private fun handleMediaFailure(post: QueuedPost, error: Exception?, log: (String, String) -> Unit): Boolean {
@@ -606,5 +645,7 @@ class QueuePosterModule(
 
     companion object {
         const val ALBUM_DEBOUNCE_MS = 1_800L
+        /** How often a partially delivered post is handed back before the remainder is given up. */
+        const val MAX_PARTIAL_RETRIES = 3
     }
 }

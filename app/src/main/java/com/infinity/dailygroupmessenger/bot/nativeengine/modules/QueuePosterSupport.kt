@@ -38,9 +38,15 @@ object QueuePosterSupport {
         val re = Regex("(\\d{1,2})[:.](\\d{2})")
         val a = re.matchEntire(s.substringBefore('-').trim()) ?: return null
         val b = re.matchEntire(s.substringAfter('-').trim()) ?: return null
-        val start = a.groupValues[1].toInt() * 60 + a.groupValues[2].toInt()
-        val end = b.groupValues[1].toInt() * 60 + b.groupValues[2].toInt()
-        if (start >= 1440 || end >= 1440 || start == end) return null
+        val sh = a.groupValues[1].toInt()
+        val sm = a.groupValues[2].toInt()
+        val eh = b.groupValues[1].toInt()
+        val em = b.groupValues[2].toInt()
+        // Hours 0..23 and minutes 0..59: "10:99" must be rejected, not normalised to 11:39.
+        if (sh > 23 || eh > 23 || sm > 59 || em > 59) return null
+        val start = sh * 60 + sm
+        val end = eh * 60 + em
+        if (start == end) return null
         return QuietWindow(start, end)
     }
 

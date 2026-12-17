@@ -45,7 +45,8 @@ class BotLogFile(private val dir: File, private val maxBytes: Long = DEFAULT_MAX
         if (rotated.exists()) Files.delete(rotated.toPath())
     }
 
-    private fun fileFor(botId: String) = File(dir, botId.filter { it.isLetterOrDigit() || it == '-' } + ".log")
+    // Bot ids are [A-Za-z0-9_-]; keep the underscore so "a_b" and "ab" never share a log file.
+    private fun fileFor(botId: String) = File(dir, botId.filter { it.isLetterOrDigit() || it == '-' || it == '_' } + ".log")
 
     companion object {
         const val DEFAULT_MAX_BYTES = 256L * 1024L

@@ -34,6 +34,7 @@ class ForwarderBackfillTest {
         val cleared = s.withoutProgress(listOf(1L))
         assertFalse(cleared.isHandled(1, 3))
         assertTrue(cleared.isHandled(2, 3))
+        assertEquals(3L, cleared.lastSeen["1"]) // the newest-seen marker is kept on purpose
     }
 
     @Test
@@ -89,5 +90,21 @@ class ForwarderBackfillTest {
         assertEquals(1, BackfillParser.matchSources(all, "cat").size)
         assertEquals(-1009999999999L, BackfillParser.matchSources(all, "9999999999").single().chatId)
         assertTrue(BackfillParser.matchSources(all, "nope").isEmpty())
+    }
+
+    @Test
+    fun partialTitleMustBeUniqueAndExactTitleWins() {
+        val all = listOf(
+            SourceDesc(-1001L, "Art Daily", "artdaily"),
+            SourceDesc(-1002L, "Cats", ""),
+            SourceDesc(-1003L, "Art", "")
+        )
+        // "a" is in every title: ambiguous, matches nothing.
+        assertTrue(BackfillParser.matchSources(all, "a").isEmpty())
+        assertEquals(3, BackfillParser.ambiguousMatches(all, "a").size)
+        // exact (case-insensitive) title beats the longer "Art Daily".
+        assertEquals(-1003L, BackfillParser.matchSources(all, "ART").single().chatId)
+        assertTrue(BackfillParser.ambiguousMatches(all, "ART").isEmpty())
+        assertEquals(-1002L, BackfillParser.matchSources(all, "cat").single().chatId)
     }
 }

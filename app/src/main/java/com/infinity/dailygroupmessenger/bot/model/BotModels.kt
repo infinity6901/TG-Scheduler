@@ -123,7 +123,9 @@ data class QueuePosterConfig(
     val quietHours: String = "",
     /** `tags` (only hashtags), `full` or `none`. Applies to photo/video/document posts. */
     val captionMode: String = "tags",
-    val extraHashtags: String = ""
+    val extraHashtags: String = "",
+    /** Forwarder bot that answers `/fwd` and `/backfill`; required only when several forwarders run. */
+    val forwarderBotId: String = ""
 )
 
 @Serializable

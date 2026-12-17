@@ -16,6 +16,7 @@ import com.infinity.dailygroupmessenger.receiver.DailyAlarmReceiver
 import com.infinity.dailygroupmessenger.scheduler.AlarmScheduler
 import com.infinity.dailygroupmessenger.service.SendWorkerService
 import com.infinity.dailygroupmessenger.tdlib.AccountLocks
+import com.infinity.dailygroupmessenger.scheduler.ScheduleCalculator
 import com.infinity.dailygroupmessenger.tdlib.AuthStep
 import com.infinity.dailygroupmessenger.tdlib.TdAccountSession
 import kotlinx.coroutines.CoroutineScope
@@ -68,6 +69,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _logs = MutableStateFlow(store.loadLogs())
     val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
 
+    private val botStoreForStatus = com.infinity.dailygroupmessenger.bot.data.BotStore(application)
+
+    private val _notificationsEnabled = MutableStateFlow(true)
+    val notificationsEnabled: StateFlow<Boolean> = _notificationsEnabled.asStateFlow()
+
+    private val _storeProblem = MutableStateFlow<String?>(null)
+    /** Non-null while saved settings or bots could not be read and writes are blocked to protect the old data. */
+    val storeProblem: StateFlow<String?> = _storeProblem.asStateFlow()
+
+    /** The user accepted starting from empty settings; the unreadable file stays preserved on disk. */
+    fun acknowledgeStoreProblem() {
+        store.acknowledgeResetAndAllowWrites()
+        botStoreForStatus.acknowledgeResetAndAllowWrites()
+        _storeProblem.value = null
+    }
+
     private val _exactAlarmsGranted = MutableStateFlow(scheduler.canScheduleExactAlarms())
     val exactAlarmsGranted: StateFlow<Boolean> = _exactAlarmsGranted.asStateFlow()
 
@@ -88,6 +105,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refresh() {
         _config.value = store.loadConfig()
+        _notificationsEnabled.value =
+            androidx.core.app.NotificationManagerCompat.from(getApplication<Application>()).areNotificationsEnabled()
+        _storeProblem.value = listOfNotNull(store.loadFailure, botStoreForStatus.loadFailure).takeIf { it.isNotEmpty() }?.joinToString("\n")
         _states.value = store.loadStates()
         _logs.value = store.loadLogs()
         val prevExact = _exactAlarmsGranted.value
@@ -131,7 +151,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 else -> it.bots.mapIndexed { index, bot ->
                     if (index == 0) bot.copy(
-                        token = token,
+                        // A blank field must never wipe the saved token of the daily bot.
+                        token = token.ifBlank { bot.token },
                         chatIds = groups,
                         message = settings.message,
                         windowStart = settings.windowStart.trim(),
@@ -216,13 +237,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 AccountLocks.of(accountId).withLock {
                 if (acc.authorized && apiId != 0 && apiHash.isNotBlank()) {
-                    val session = TdAccountSession(
-                        baseDir = store.tdlibDirFor(accountId),
-                        apiId = apiId,
-                        apiHash = apiHash,
-                        dbEncryptionKey = store.getOrCreateDbKey(accountId, acc.name)
-                    )
-                    try {
+                    // getOrCreateDbKey can throw (Keystore / file errors): never let that crash the app.
+                    val session = runCatching {
+                        TdAccountSession(
+                            baseDir = store.tdlibDirFor(accountId),
+                            apiId = apiId,
+                            apiHash = apiHash,
+                            dbEncryptionKey = store.getOrCreateDbKey(accountId, acc.name)
+                        )
+                    }.getOrNull()
+                    if (session == null) {
+                        store.appendLog(acc.name, "Logout skipped: the saved session could not be opened.", "WARN")
+                    } else try {
                         session.start()
                         if (session.waitUntilReady()) {
                             session.logOut()
@@ -246,6 +272,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importConfigJson(raw: String): Boolean {
         val outcome = store.importConfigJson(raw).getOrNull() ?: return false
+        for (removedBotId in outcome.removedBotIds) scheduler.cancelBot(removedBotId)
         for (removedId in outcome.removedAccountIds) {
             scheduler.cancelForAccount(removedId)
             store.removeState(removedId)
@@ -330,6 +357,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             scheduler.scheduleNextForAccount(account.id)
             refresh()
             _loginDialog.value = null
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // createLoginSession() can throw (Keystore / key file errors): show it instead of crashing.
+            store.appendLog(account.name, "Login could not start: ${e.javaClass.simpleName}", "WARN")
+            _loginDialog.value = _loginDialog.value?.copy(
+                step = AuthStep.Error("Login could not start (${e.message ?: e.javaClass.simpleName})."),
+                errorText = null
+            )
         } finally {
             withContext(NonCancellable) {
                 runCatching { session?.close() }
@@ -412,11 +448,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         val intent = Intent(ctx, SendWorkerService::class.java).apply {
             putExtra(DailyAlarmReceiver.EXTRA_ACCOUNT_ID, accountId)
-            putExtra(DailyAlarmReceiver.EXTRA_RUN_DAY, LocalDate.now().toString())
+            // During the after-midnight part of an overnight window the run belongs to YESTERDAY's window.
+            putExtra(DailyAlarmReceiver.EXTRA_RUN_DAY, currentRunDay(accountId).toString())
             putExtra(DailyAlarmReceiver.EXTRA_MANUAL, true)
         }
         ContextCompat.startForegroundService(ctx, intent)
     }
+
+    private fun currentRunDay(accountId: String): LocalDate = runCatching {
+        val cfg = store.loadConfig()
+        val acc = cfg.accounts.firstOrNull { it.id == accountId }
+        val start = acc?.windowStartOverride?.takeIf { ScheduleCalculator.isValidTime(it) } ?: cfg.windowStart
+        val end = acc?.windowEndOverride?.takeIf { ScheduleCalculator.isValidTime(it) } ?: cfg.windowEnd
+        ScheduleCalculator.currentWindowDay(java.time.ZonedDateTime.now(), start, end)
+    }.getOrDefault(LocalDate.now())
 
     fun clearLogs() {
         store.clearLogs()

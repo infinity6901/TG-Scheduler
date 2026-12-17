@@ -26,7 +26,7 @@ object NativeModules {
 
     fun create(config: BotConfig, workDir: File): NativeBotModule? = when (config.nativeModule) {
         NativeModuleType.JOIN_APPROVER ->
-            JoinApproverModule(decode(config.moduleConfigJson, JoinApproverConfig()))
+            JoinApproverModule(decode(config.moduleConfigJson, JoinApproverConfig()), workDir)
         NativeModuleType.CLEAN_COPY ->
             CleanCopyModule(decode(config.moduleConfigJson, CleanCopyConfig()))
         NativeModuleType.QUEUE_POSTER ->

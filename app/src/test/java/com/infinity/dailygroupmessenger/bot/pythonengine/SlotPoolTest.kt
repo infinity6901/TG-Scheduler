@@ -49,4 +49,16 @@ class SlotPoolTest {
         val slot = SlotPool(4).lease("polygenelubricants")
         assertTrue(slot != null && slot in 0..3)
     }
+
+    @Test
+    fun `a restarted bot returns to the slot it last used`() {
+        val pool = SlotPool(4)
+        val first = pool.lease(a)!!
+        pool.release(a)
+        // Another bot takes a's preferred slot while it is stopped.
+        val other = pool.lease(b)!!
+        pool.release(b)
+        assertEquals(first, pool.lease(a))
+        assertNotNull(other)
+    }
 }

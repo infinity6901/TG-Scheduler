@@ -80,10 +80,14 @@ class TdAccountSession(
     private fun handleUpdate(obj: TdApi.Object) {
         when (obj) {
             is TdApi.UpdateAuthorizationState -> handleAuthState(obj.authorizationState)
-            is TdApi.UpdateMessageSendSucceeded ->
+            is TdApi.UpdateMessageSendSucceeded -> {
                 outcomes[obj.oldMessageId] = SendOutcome(true, null)
-            is TdApi.UpdateMessageSendFailed ->
+                updateListener?.invoke(obj) // forwarders count async outcomes too
+            }
+            is TdApi.UpdateMessageSendFailed -> {
                 outcomes[obj.oldMessageId] = SendOutcome(false, obj.error.message)
+                updateListener?.invoke(obj)
+            }
             else -> updateListener?.invoke(obj)
         }
     }

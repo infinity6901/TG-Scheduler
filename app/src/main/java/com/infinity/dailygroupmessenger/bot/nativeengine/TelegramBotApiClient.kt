@@ -24,7 +24,10 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.net.HttpURLConnection
 import java.net.URI
-import java.util.concurrent.atomic.AtomicReference
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
 
 /** Non-retryable Bot API error (bad request, forbidden, invalid token, ...). */
 class TelegramApiException(val code: Int, message: String) : Exception(message)
@@ -50,11 +53,22 @@ class TelegramBotApiClient(
 ) {
 
     private val json = Json { ignoreUnknownKeys = true }
-    private val currentConnection = AtomicReference<HttpURLConnection?>(null)
+    /** Every in-flight connection, tracked per call so concurrent calls never overwrite each other. */
+    private val activeConnections = ConcurrentHashMap.newKeySet<HttpURLConnection>()
+    private val pollConnections = ConcurrentHashMap.newKeySet<HttpURLConnection>()
 
-    /** Aborts any in-flight request (called on stop or when connectivity is restored). */
+    /**
+     * Aborts the in-flight long poll (`getUpdates`) so the loop reconnects now. Other calls (sends, approvals)
+     * are left alone: aborting them mid-flight could lose or duplicate an action. Used on connectivity changes
+     * and by the stall heartbeat.
+     */
     fun cancelCurrent() {
-        currentConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
+        pollConnections.toList().forEach { runCatching { it.disconnect() } }
+    }
+
+    /** Aborts every in-flight request (called when the bot is stopped). */
+    fun cancelAll() {
+        activeConnections.toList().forEach { runCatching { it.disconnect() } }
     }
 
     suspend fun getMe(): TelegramUser {
@@ -199,7 +213,8 @@ class TelegramBotApiClient(
     ): JsonElement = withContext(Dispatchers.IO) {
         ensureActive()
         val connection = (URI.create("$baseUrl/bot$token/$method").toURL().openConnection() as HttpURLConnection)
-        currentConnection.set(connection)
+        activeConnections.add(connection)
+        if (method == "getUpdates") pollConnections.add(connection)
         val cancelHook = coroutineContext.job.invokeOnCompletion { cause ->
             if (cause is CancellationException) runCatching { connection.disconnect() }
         }
@@ -213,7 +228,7 @@ class TelegramBotApiClient(
 
             val code = connection.responseCode
             val body = (if (code in 200..299) connection.inputStream else connection.errorStream)
-                ?.bufferedReader()?.use { it.readText() }
+                ?.use { readCapped(it) }
                 .orEmpty()
             val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
             val description = root?.get("description")?.jsonPrimitive?.contentOrNull
@@ -235,12 +250,27 @@ class TelegramBotApiClient(
             successfulResponse["result"] ?: JsonNull
         } finally {
             cancelHook.dispose()
-            currentConnection.compareAndSet(connection, null)
+            activeConnections.remove(connection)
+            pollConnections.remove(connection)
             runCatching { connection.disconnect() }
         }
     }
 
+    /** Reads at most [MAX_RESPONSE_BYTES]; a larger body is a protocol error, not something to buffer in memory. */
+    private fun readCapped(stream: InputStream): String {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        while (true) {
+            val n = stream.read(buffer)
+            if (n < 0) break
+            if (out.size() + n > MAX_RESPONSE_BYTES) throw IOException("Telegram response larger than $MAX_RESPONSE_BYTES bytes")
+            out.write(buffer, 0, n)
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
     companion object {
+        const val MAX_RESPONSE_BYTES = 1024 * 1024
         const val MAX_RATE_LIMIT_RETRIES = 3
         const val MAX_RETRY_AFTER_SEC = 120L
     }

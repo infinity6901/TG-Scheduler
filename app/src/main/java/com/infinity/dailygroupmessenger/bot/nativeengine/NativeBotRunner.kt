@@ -41,6 +41,24 @@ class NativeBotRunner(override val botId: String) : BotRunner {
     @Volatile
     private var lastPollMs: Long = 0L
 
+    /** True while update handlers run: the poll loop is busy, not stalled, so the heartbeat must not abort calls. */
+    @Volatile
+    private var handlingUpdates = false
+
+    /** Consecutive handler failures per update id (bounded retry before the update is skipped). */
+    private val handlerFailures = HashMap<Long, Int>()
+
+    private val lifecycleLock = Any()
+
+    /** True once [start] ran at least once on this instance. */
+    private var everStarted = false
+
+    /** A [stop] arrived before any start: the queued start must not launch the bot afterwards. */
+    private var stoppedBeforeStart = false
+
+    @Volatile
+    private var lastJob: Job? = null
+
     @Volatile
     private var stopping = false
     @Volatile
@@ -52,38 +70,58 @@ class NativeBotRunner(override val botId: String) : BotRunner {
         workDir: File,
         onLog: (String, String) -> Unit
     ) {
-        if (scope != null) return
         logSink = onLog
         require(config.botToken.isNotBlank()) { "Bot token is empty" }
+        // Build the module outside the lock (it may touch the disk), then commit atomically against stop().
         val mod = NativeModules.create(config, workDir)
             ?: throw IllegalArgumentException("No native module configured")
         val api = TelegramBotApiClient(config.botToken)
-        module = mod
-        client = api
-        stopping = false
-        terminated = false
-        lastPollMs = System.currentTimeMillis()
-        updateStatus(BotStatus.STARTING)
-        log("INFO", "Starting native bot '${config.name}' (${config.nativeModule}).")
+        synchronized(lifecycleLock) {
+            if (scope != null) return
+            if (stoppedBeforeStart) {
+                // Stop was requested before this (queued) start ran: honour it instead of resetting the flag.
+                stoppedBeforeStart = false
+                log("INFO", "Start skipped: stop was requested before the bot started.")
+                return
+            }
+            everStarted = true
+            module = mod
+            client = api
+            stopping = false
+            terminated = false
+            handlingUpdates = false
+            lastPollMs = System.currentTimeMillis()
+            updateStatus(BotStatus.STARTING)
+            log("INFO", "Starting native bot '${config.name}' (${config.nativeModule}).")
 
-        val job = SupervisorJob()
-        val runnerScope = CoroutineScope(job + Dispatchers.IO)
-        scope = runnerScope
-        runnerScope.launch { pollLoop(mod, api) }
-        runnerScope.launch { tickLoop(mod, api) }
+            val job = SupervisorJob()
+            val runnerScope = CoroutineScope(job + Dispatchers.IO)
+            scope = runnerScope
+            lastJob = job
+            runnerScope.launch { pollLoop(mod, api) }
+            runnerScope.launch { tickLoop(mod, api) }
+        }
     }
 
     override suspend fun stop(timeoutMs: Long) {
-        stopping = true
+        val runnerScope: CoroutineScope? = synchronized(lifecycleLock) {
+            stopping = true
+            if (!everStarted) stoppedBeforeStart = true
+            val current = scope
+            scope = null
+            current
+        }
         updateStatus(BotStatus.STOPPING)
-        client?.cancelCurrent()
-        val runnerScope = scope
-        scope = null
+        client?.cancelAll()
         val job = runnerScope?.coroutineContext?.get(Job)
         job?.cancel()
         withTimeoutOrNull(timeoutMs.coerceAtLeast(1_000L)) { job?.join() }
         updateStatus(BotStatus.STOPPED)
         log("INFO", "Stopped.")
+    }
+
+    override suspend fun awaitStopped() {
+        lastJob?.join()
     }
 
     override fun onNetworkAvailable() {
@@ -99,7 +137,7 @@ class NativeBotRunner(override val botId: String) : BotRunner {
     override fun onHeartbeat(nowMs: Long) {
         val state = _status.value.status
         if (stopping || state == BotStatus.STOPPED || state == BotStatus.STOPPING || state == BotStatus.ERROR) return
-        if (isPollStalled(nowMs, lastPollMs, STALL_THRESHOLD_MS)) {
+        if (!handlingUpdates && isPollStalled(nowMs, lastPollMs, STALL_THRESHOLD_MS)) {
             log("WARN", "Heartbeat: no poll cycle for ${(nowMs - lastPollMs) / 1_000}s; reconnecting.")
             lastPollMs = nowMs // give the reconnect a full window before flagging again
             onNetworkAvailable()
@@ -191,22 +229,50 @@ class NativeBotRunner(override val botId: String) : BotRunner {
         }
     }
 
-    private suspend fun processUpdates(
+    internal suspend fun processUpdates(
         mod: NativeBotModule,
         api: TelegramBotApiClient,
         updates: List<kotlinx.serialization.json.JsonObject>,
         initialOffset: Long?
     ): Long? {
         var offset = initialOffset
-        for (update in updates) {
-            update.number("update_id")?.let { offset = it + 1 }
-            try {
-                mod.onUpdate(api, update, ::log)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                log("ERROR", "Update handler failed: ${e.message}")
+        handlingUpdates = true
+        try {
+            for (update in updates) {
+                val id = update.number("update_id")
+                lastPollMs = System.currentTimeMillis() // handlers may be slow (e.g. delayed posts): still alive
+                try {
+                    mod.onUpdate(api, update, ::log)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (id == null) {
+                        log("ERROR", "Update handler failed (no update_id, skipped): ${e.message}")
+                    } else {
+                        val failures = (handlerFailures[id] ?: 0) + 1
+                        if (failures >= MAX_HANDLER_ATTEMPTS) {
+                            handlerFailures.remove(id)
+                            log("ERROR", "Update $id failed $failures times; giving up and skipping it: ${e.message}")
+                            offset = id + 1
+                        } else {
+                            handlerFailures[id] = failures
+                            log("WARN", "Update $id handler failed (attempt $failures/$MAX_HANDLER_ATTEMPTS), will retry: ${e.message}")
+                            // Do not acknowledge it (nor anything after it): it is fetched again next cycle.
+                            offset = id
+                            delay(HANDLER_RETRY_DELAY_MS)
+                            return offset
+                        }
+                        continue
+                    }
+                }
+                if (id != null) {
+                    handlerFailures.remove(id)
+                    offset = id + 1
+                }
             }
+        } finally {
+            handlingUpdates = false
+            lastPollMs = System.currentTimeMillis()
         }
         return offset
     }
@@ -281,6 +347,10 @@ class NativeBotRunner(override val botId: String) : BotRunner {
     companion object {
         /** A healthy long-poll cycle takes at most ~25s (getUpdates timeout) + processing. */
         const val STALL_THRESHOLD_MS = 60_000L
+
+        /** A failing update is retried this many times in total before it is skipped with an ERROR log. */
+        const val MAX_HANDLER_ATTEMPTS = 3
+        const val HANDLER_RETRY_DELAY_MS = 1_000L
 
         /** True when the last completed poll cycle is older than [thresholdMs]. */
         fun isPollStalled(nowMs: Long, lastPollMs: Long, thresholdMs: Long): Boolean =

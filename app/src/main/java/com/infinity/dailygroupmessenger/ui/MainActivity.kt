@@ -118,7 +118,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (savedInstanceState == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         setContent {
@@ -157,7 +159,8 @@ private fun AppScreen(vm: MainViewModel, botsVm: BotsViewModel) {
     val logs by vm.logs.collectAsState()
     val loginDialog by vm.loginDialog.collectAsState()
     val batteryOk by vm.batteryUnrestricted.collectAsState()
-    val notificationsOk = NotificationManagerCompat.from(ctx).areNotificationsEnabled()
+    val notificationsOk by vm.notificationsEnabled.collectAsState()
+    val storeProblem by vm.storeProblem.collectAsState()
 
     var tab by rememberSaveable { mutableStateOf(2) }
     var showAddAccount by rememberSaveable { mutableStateOf(false) }
@@ -230,6 +233,19 @@ private fun AppScreen(vm: MainViewModel, botsVm: BotsViewModel) {
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            storeProblem?.let { problem ->
+                androidx.compose.material3.Surface(
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(problem, color = androidx.compose.material3.MaterialTheme.colorScheme.onErrorContainer)
+                        androidx.compose.material3.TextButton(onClick = { vm.acknowledgeStoreProblem() }) {
+                            Text("Start with empty settings (the old file is kept)")
+                        }
+                    }
+                }
+            }
             when (tab) {
                 0 -> AccountsTab(
                     config = config,
@@ -391,7 +407,8 @@ private fun ScheduleTab(
         mutableStateOf(if (config.defaultApiId == 0) "" else config.defaultApiId.toString())
     }
     var apiHash by rememberSaveable(config.defaultApiHash) { mutableStateOf(config.defaultApiHash) }
-    var botApiToken by rememberSaveable(config.bots.firstOrNull()?.token.orEmpty()) {
+    // A secret: kept out of the saved-instance-state bundle (plain remember).
+    var botApiToken by remember(config.bots.firstOrNull()?.token.orEmpty()) {
         mutableStateOf(config.bots.firstOrNull()?.token.orEmpty())
     }
     var windowStart by rememberSaveable(config.windowStart) { mutableStateOf(config.windowStart) }
@@ -516,10 +533,10 @@ private fun ScheduleApiCard(
             Text("Telegram API & Daily Window", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = apiId, onValueChange = onApiIdChange, label = { Text("API ID") }, modifier = Modifier.weight(1f), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                OutlinedTextField(value = apiHash, onValueChange = onApiHashChange, label = { Text("API Hash") }, modifier = Modifier.weight(1.4f), singleLine = true)
+                OutlinedTextField(value = apiHash, onValueChange = onApiHashChange, label = { Text("API Hash") }, modifier = Modifier.weight(1.4f), singleLine = true, visualTransformation = PasswordVisualTransformation())
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = windowStart, onValueChange = onWindowStartChange, label = { Text("Start (HH:MM)") }, isError = !ScheduleCalculator.isValidTime(windowStart), supportingText = if (!ScheduleCalculator.isValidTime(windowStart)) ({ Text("Use 24-hour HH:MM") }) else null, modifier = Modifier.weight(1f), singleLine = true)
+                OutlinedTextField(value = windowStart, onValueChange = onWindowStartChange, label = { Text("Start (HH:MM)") }, isError = !ScheduleCalculator.isValidStartTime(windowStart), supportingText = if (!ScheduleCalculator.isValidStartTime(windowStart)) ({ Text("Use 24-hour HH:MM") }) else null, modifier = Modifier.weight(1f), singleLine = true)
                 OutlinedTextField(value = windowEnd, onValueChange = onWindowEndChange, label = { Text("End (HH:MM)") }, isError = !ScheduleCalculator.isValidTime(windowEnd), supportingText = if (!ScheduleCalculator.isValidTime(windowEnd)) ({ Text("Use 24-hour HH:MM") }) else null, modifier = Modifier.weight(1f), singleLine = true)
             }
             val delaysOk = ScheduleFormValidation.delaysValid(minDelay, maxDelay)
@@ -584,7 +601,7 @@ private fun ScheduleSaveButton(
 ) {
     Button(
         modifier = Modifier.fillMaxWidth(),
-        enabled = ScheduleCalculator.isValidTime(windowStart) && ScheduleCalculator.isValidTime(windowEnd) &&
+        enabled = ScheduleCalculator.isValidStartTime(windowStart) && ScheduleCalculator.isValidTime(windowEnd) &&
             ScheduleFormValidation.delaysValid(minDelay, maxDelay),
         onClick = {
             viewModel.saveSettingsAndReschedule(
@@ -836,7 +853,7 @@ private fun EditAccountDialog(
         )
     }
 
-    val startInvalid = winStart.isNotBlank() && !ScheduleCalculator.isValidTime(winStart)
+    val startInvalid = winStart.isNotBlank() && !ScheduleCalculator.isValidStartTime(winStart)
     val endInvalid = winEnd.isNotBlank() && !ScheduleCalculator.isValidTime(winEnd)
 
     AlertDialog(
@@ -862,7 +879,8 @@ private fun EditAccountDialog(
                         onValueChange = { apiHash = it },
                         label = { Text("API Hash") },
                         modifier = Modifier.weight(1.3f),
-                        singleLine = true
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation()
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

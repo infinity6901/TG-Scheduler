@@ -13,7 +13,11 @@ import javax.crypto.spec.GCMParameterSpec
  * AES-GCM encryption of small text files (config JSON holding bot tokens, API hashes and env values).
  * File layout: [MAGIC][12-byte IV][ciphertext + tag]. A file without [MAGIC] is legacy plaintext.
  */
-class SecretFileCodec(private val key: () -> SecretKey) {
+class SecretFileCodec private constructor(
+    private val decryptKey: (() -> SecretKey)?,
+    private val key: () -> SecretKey
+) {
+    constructor(key: () -> SecretKey) : this(null, key)
 
     fun isEncrypted(bytes: ByteArray): Boolean =
         bytes.size > MAGIC.size + IV_BYTES && bytes.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)
@@ -29,7 +33,7 @@ class SecretFileCodec(private val key: () -> SecretKey) {
         require(isEncrypted(bytes)) { "Not an encrypted file" }
         val ivEnd = MAGIC.size + IV_BYTES
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(GCM_TAG_BITS, bytes, MAGIC.size, IV_BYTES))
+        cipher.init(Cipher.DECRYPT_MODE, (decryptKey ?: key)(), GCMParameterSpec(GCM_TAG_BITS, bytes, MAGIC.size, IV_BYTES))
         return String(cipher.doFinal(bytes, ivEnd, bytes.size - ivEnd), Charsets.UTF_8)
     }
 
@@ -42,12 +46,18 @@ class SecretFileCodec(private val key: () -> SecretKey) {
         private const val ALIAS = "dgm_secret_file_v1"
 
         /** Codec backed by a non-exportable Android Keystore key. */
-        fun android(): SecretFileCodec = SecretFileCodec(::keystoreKey)
+        fun android(): SecretFileCodec =
+            SecretFileCodec({ keystoreKey(create = false) }, { keystoreKey(create = true) })
 
+        /**
+         * Only encryption may create the Keystore key. Decrypting must never silently mint a new one:
+         * that would make every existing file permanently unreadable after a transient lookup failure.
+         */
         @Synchronized
-        private fun keystoreKey(): SecretKey {
+        private fun keystoreKey(create: Boolean): SecretKey {
             val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
             (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+            check(create) { "Secret-file Keystore key is missing" }
             val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
             gen.init(
                 KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -77,7 +87,8 @@ class SecretFileStore(private val codec: SecretFileCodec) {
     fun write(file: File, text: String) {
         file.parentFile?.mkdirs()
         val encrypted = codec.encrypt(text)
-        val tmp = File(file.parentFile, "${file.name}.tmp")
+        // Unique temp name: concurrent writers must never share (and corrupt) one temp file.
+        val tmp = File(file.parentFile, "${file.name}.${System.nanoTime()}.tmp")
         tmp.writeBytes(encrypted)
         if (!tmp.renameTo(file)) {
             file.writeBytes(encrypted)

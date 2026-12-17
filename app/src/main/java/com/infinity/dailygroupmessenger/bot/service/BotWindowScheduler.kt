@@ -61,7 +61,7 @@ object BotWindowScheduler {
         val (due, outside) = windowed.partition { it.windowAllows(now) }
         outside.forEach { BotManager.stop(it.id) }
         if (due.isNotEmpty()) {
-            BotHostService.start(appContext)
+            BotHostService.start(appContext, due.map { it.id })
             due.forEach { BotManager.start(appContext, it) }
         }
         reschedule(appContext, now)

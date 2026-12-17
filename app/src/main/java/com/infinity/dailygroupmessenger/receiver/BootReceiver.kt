@@ -47,9 +47,8 @@ class BootReceiver : BroadcastReceiver() {
             it.enabled && (if (it.window != null) it.windowAllows() else it.autoStartOnBoot)
         }
         if (bots.isEmpty()) return
-        try {
-            ContextCompat.startForegroundService(context, Intent(context, BotHostService::class.java))
-        } catch (e: Exception) {
+        val ids = bots.map { it.id }
+        if (!BotHostService.start(context, ids)) {
             // Android 15+ BOOT_COMPLETED foreground-service-start restriction: post a tap-to-resume
             // notification so the user can start the bot host with one tap.
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -59,7 +58,8 @@ class BootReceiver : BroadcastReceiver() {
             val pi = PendingIntent.getForegroundService(
                 context,
                 43022,
-                Intent(context, BotHostService::class.java).setAction(BotHostService.ACTION_START),
+                Intent(context, BotHostService::class.java).setAction(BotHostService.ACTION_START)
+                    .putExtra(BotHostService.EXTRA_BOT_IDS, ids.toTypedArray()),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val n = NotificationCompat.Builder(context, "bot_boot_resume_channel")
